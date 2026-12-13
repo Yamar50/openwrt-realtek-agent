@@ -1,0 +1,216 @@
+#!/bin/bash
+# Verify L3 next-hop conflict handling when two routes or a bridge FDB share
+# the same gateway (MAC, VID) across different switch ports (openwrt#27364).
+#
+# Runs ON the switch with two cable loops: R1 <-> P1 and R2 <-> P2.
+# None of the four ports may be in a bridge. Stop the firewall before running.
+# Note: removes any leftover l3mdev rule while no VRF exists (re-adds it on
+# exit if it was present), because a non-default ip rule disables L3 offload.
+#
+# Cases covered (all using the same gateway MAC in VID 10):
+#   1. Standalone route X (R1.10) vs. standalone route Y (R2.10):
+#      X stays rt_offload (100/100 HW, 0 CPU TX), Y traps (rt_trap), 0 leak.
+#   2. Standalone route X (R1.10) vs. static bridge FDB on bridged R2:
+#      both orders (FDB added after X, and X added after FDB) -> X traps,
+#      bridge FDB stays, 100/100 via CPU, 0 leak to R2.
+#   3. Standalone route X (R1.10) vs. bridge route Y (br0.10 on R2):
+#      3a. X first, then bridge route Y -> Y traps (must not reuse X's static
+#          standalone next-hop!), X stays rt_offload (100/100 HW), 0 leak.
+#      3b. Y first (dynamic learnt on R2), then X -> X traps, Y stays offloaded.
+#
+# Usage: bash nexthop-conflicts.sh <r1> <p1> <r2> <p2>
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+R1=${1:-}; P1=${2:-}; R2=${3:-}; P2=${4:-}
+if [ -z "$R1" ] || [ -z "$P1" ] || [ -z "$R2" ] || [ -z "$P2" ]; then
+	echo "Usage: $0 <r1> <p1> <r2> <p2>"
+	echo "  Cable loops required: r1-p1 and r2-p2 (all 4 outside any bridge)"
+	exit 2
+fi
+
+for cmd in ip bridge ping; do
+	command -v "$cmd" >/dev/null 2>&1 || { echo "ABORT: missing $cmd"; exit 1; }
+done
+for p in "$R1" "$P1" "$R2" "$P2"; do
+	[ -d "/sys/class/net/$p" ] || { echo "ABORT: interface $p not found"; exit 1; }
+	[ ! -e "/sys/class/net/$p/master" ] || { echo "ABORT: $p is in a bridge"; exit 1; }
+done
+
+MG="02:00:00:00:10:02"
+N=50
+PASS=0
+FAIL=0
+L3MDEV_V4=0
+L3MDEV_V6=0
+
+check() {
+	local name=$1 ok=$2 detail=${3:-}
+	if [ "$ok" = 1 ]; then
+		PASS=$((PASS + 1))
+		printf "PASS: %-56s %s\n" "$name" "$detail"
+	else
+		FAIL=$((FAIL + 1))
+		printf "FAIL: %-56s %s\n" "$name" "$detail"
+	fi
+}
+
+rx_pkt() {
+	ip -n "$1" -s link show "$2" | awk '/RX:/{getline; print $2; exit}'
+}
+
+cleanup() {
+	ip route del 203.0.113.0/24 2>/dev/null || true
+	ip route del 203.0.114.0/24 2>/dev/null || true
+	for ns in nh_cl1 nh_gw1 nh_cl2 nh_gw2; do ip netns del "$ns" 2>/dev/null || true; done
+	ip link del br_nh0.10 2>/dev/null || true
+	ip link del br_nh0.20 2>/dev/null || true
+	ip link del br_nh0 2>/dev/null || true
+	for l in "$R1.10" "$R1.20" "$R2.10" "$R2.20" "$P1.10" "$P1.20" "$P2.10" "$P2.20"; do
+		ip link del "$l" 2>/dev/null || true
+	done
+	ip link set "$R2" nomaster 2>/dev/null || true
+	[ "$L3MDEV_V4" = 1 ] && ip -4 rule add pref 1000 l3mdev 2>/dev/null || true
+	[ "$L3MDEV_V6" = 1 ] && ip -6 rule add pref 1000 l3mdev 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "# nexthop-conflicts on $R1-$P1 / $R2-$P2 ($(uname -r), $(date '+%F %T'))"
+if [ -z "$(ip -d link show type vrf 2>/dev/null)" ]; then
+	ip -4 rule | grep -q l3mdev && { L3MDEV_V4=1; ip -4 rule del pref 1000 2>/dev/null || true; }
+	ip -6 rule | grep -q l3mdev && { L3MDEV_V6=1; ip -6 rule del pref 1000 2>/dev/null || true; }
+fi
+if [ "$(ip -4 rule | grep -c -v -E 'lookup (local|main|default)')" != 0 ]; then
+	echo "ABORT: non-default IPv4 policy rules active (disables L3 offload)"
+	ip -4 rule
+	exit 1
+fi
+
+sysctl -qw net.ipv4.ip_forward=1
+for p in "$R1" "$P1" "$R2" "$P2"; do ip link set "$p" up; done
+sleep 4
+for p in "$R1" "$P1" "$R2" "$P2"; do
+	[ "$(cat "/sys/class/net/$p/carrier" 2>/dev/null || echo 0)" = 1 ] || {
+		echo "ABORT: $p has no link"; exit 1
+	}
+done
+
+# Standalone routed port R1 (VID 20 client, VID 10 gateway)
+ip link add link "$R1" name "$R1.10" type vlan id 10
+ip link add link "$R1" name "$R1.20" type vlan id 20
+ip addr add 198.51.100.1/24 dev "$R1.10"
+ip addr add 192.0.2.1/24 dev "$R1.20"
+ip link set "$R1.10" up; ip link set "$R1.20" up
+
+# Peer namespaces behind P1 (looped to R1)
+ip netns add nh_cl1; ip netns add nh_gw1
+ip link add link "$P1" name "$P1.20" address 02:00:00:00:20:01 type vlan id 20
+ip link add link "$P1" name "$P1.10" address "$MG" type vlan id 10
+ip link set "$P1.20" netns nh_cl1; ip link set "$P1.10" netns nh_gw1
+ip -n nh_cl1 link set lo up; ip -n nh_cl1 addr add 192.0.2.2/24 dev "$P1.20"
+ip -n nh_cl1 link set "$P1.20" up; ip -n nh_cl1 route add default via 192.0.2.1
+ip -n nh_gw1 link set lo up; ip -n nh_gw1 sysctl -qw net.ipv4.ip_forward=0
+ip -n nh_gw1 addr add 198.51.100.2/24 dev "$P1.10"; ip -n nh_gw1 link set "$P1.10" up
+
+# Peer namespaces behind P2 (looped to R2) with SAME gateway MAC $MG in VID 10
+ip netns add nh_cl2; ip netns add nh_gw2
+ip link add link "$P2" name "$P2.20" address 02:00:00:00:20:02 type vlan id 20
+ip link add link "$P2" name "$P2.10" address "$MG" type vlan id 10
+ip link set "$P2.20" netns nh_cl2; ip link set "$P2.10" netns nh_gw2
+ip -n nh_cl2 link set lo up; ip -n nh_cl2 addr add 192.0.3.2/24 dev "$P2.20"
+ip -n nh_cl2 link set "$P2.20" up; ip -n nh_cl2 route add default via 192.0.3.1
+ip -n nh_gw2 link set lo up; ip -n nh_gw2 sysctl -qw net.ipv4.ip_forward=0
+ip -n nh_gw2 addr add 198.51.101.2/24 dev "$P2.10"; ip -n nh_gw2 link set "$P2.10" up
+
+# --- Case 1: Standalone route X (R1.10) vs. standalone route Y (R2.10) ---
+ip link add link "$R2" name "$R2.10" type vlan id 10
+ip addr add 198.51.101.1/24 dev "$R2.10"; ip link set "$R2.10" up
+ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R1.10"
+ping -c 3 -W 1 198.51.100.2 >/dev/null
+ip netns exec nh_cl1 ping -c 3 -W 1 192.0.2.1 >/dev/null
+sleep 2
+
+ip route show 203.0.113.0/24 | grep -q "rt_offload" && ok=1 || ok=0
+check "1a. standalone route X offloaded" "$ok" "$(ip route show 203.0.113.0/24)"
+
+ip neigh replace 198.51.101.2 lladdr "$MG" dev "$R2.10" nud permanent
+ip route add 203.0.114.0/24 via 198.51.101.2 dev "$R2.10"
+sleep 2
+ip route show 203.0.113.0/24 | grep -q "rt_offload" && ip route show 203.0.114.0/24 | grep -q "rt_trap" && ok=1 || ok=0
+check "1b. conflicting standalone route Y traps, X stays offloaded" "$ok"
+
+g1a=$(rx_pkt nh_gw1 "$P1.10"); g2a=$(rx_pkt nh_gw2 "$P2.10")
+ip netns exec nh_cl1 ping -c "$N" -i 0.05 -W 1 -q 203.0.113.1 >/dev/null 2>&1 || true
+sleep 1
+g1b=$(rx_pkt nh_gw1 "$P1.10"); g2b=$(rx_pkt nh_gw2 "$P2.10")
+[ "$((g1b - g1a))" -ge "$N" ] && [ "$((g2b - g2a))" -eq 0 ] && ok=1 || ok=0
+check "1c. X traffic reaches gw1 ($((g1b - g1a))/$N), 0 leak to gw2" "$ok" "gw2=$((g2b - g2a))"
+
+ip route del 203.0.114.0/24; ip neigh del 198.51.101.2 dev "$R2.10"; ip link del "$R2.10"
+
+# --- Case 2: Standalone route X vs. static bridge FDB on bridged R2 ---
+ip link add br_nh0 type bridge vlan_filtering 1
+ip link set br_nh0 up
+ip link set "$R2" master br_nh0
+bridge vlan add dev "$R2" vid 10 master; bridge vlan add dev "$R2" vid 20 master
+bridge vlan add dev br_nh0 vid 10 self; bridge vlan add dev br_nh0 vid 20 self
+ip link add link br_nh0 name br_nh0.10 type vlan id 10
+ip link add link br_nh0 name br_nh0.20 type vlan id 20
+ip addr add 198.51.101.1/24 dev br_nh0.10; ip addr add 192.0.3.1/24 dev br_nh0.20
+ip link set br_nh0.10 up; ip link set br_nh0.20 up
+sleep 2
+
+bridge fdb add "$MG" dev "$R2" master static vlan 10
+sleep 2
+ip route show 203.0.113.0/24 | grep -q "rt_trap" && ok=1 || ok=0
+check "2a. static bridge FDB on R2 forces standalone X to rt_trap" "$ok" "$(ip route show 203.0.113.0/24)"
+
+g1a=$(rx_pkt nh_gw1 "$P1.10"); g2a=$(rx_pkt nh_gw2 "$P2.10")
+ip netns exec nh_cl1 ping -c "$N" -i 0.05 -W 1 -q 203.0.113.1 >/dev/null 2>&1 || true
+sleep 1
+g1b=$(rx_pkt nh_gw1 "$P1.10"); g2b=$(rx_pkt nh_gw2 "$P2.10")
+[ "$((g1b - g1a))" -ge "$N" ] && [ "$((g2b - g2a))" -eq 0 ] && ok=1 || ok=0
+check "2b. X via CPU reaches gw1 ($((g1b - g1a))/$N), 0 leak to bridge" "$ok" "gw2=$((g2b - g2a))"
+
+ip route del 203.0.113.0/24; sleep 1
+ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R1.10"
+sleep 2
+ip route show 203.0.113.0/24 | grep -q "rt_trap" && ok=1 || ok=0
+check "2c. re-adding X while bridge FDB exists keeps X at rt_trap" "$ok"
+bridge fdb del "$MG" dev "$R2" master vlan 10
+sleep 2
+
+# --- Case 3a: Standalone X first, then bridge route Y (same MAC+VID) ---
+ip route del 203.0.113.0/24; sleep 1
+ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R1.10"
+ping -c 3 -W 1 198.51.100.2 >/dev/null
+sleep 2
+ip neigh replace 198.51.101.2 lladdr "$MG" dev br_nh0.10 nud permanent
+ip route add 203.0.114.0/24 via 198.51.101.2 dev br_nh0.10
+ip netns exec nh_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null
+sleep 2
+
+ip route show 203.0.113.0/24 | grep -q "rt_offload" && ip route show 203.0.114.0/24 | grep -q "rt_trap" && ok=1 || ok=0
+check "3a. bridge route Y traps instead of reusing standalone X entry" "$ok"
+
+g1a=$(rx_pkt nh_gw1 "$P1.10"); g2a=$(rx_pkt nh_gw2 "$P2.10")
+ip netns exec nh_cl2 ping -c "$N" -i 0.05 -W 1 -q 203.0.114.1 >/dev/null 2>&1 || true
+sleep 1
+g1b=$(rx_pkt nh_gw1 "$P1.10"); g2b=$(rx_pkt nh_gw2 "$P2.10")
+[ "$((g1b - g1a))" -eq 0 ] && [ "$((g2b - g2a))" -ge "$N" ] && ok=1 || ok=0
+check "3b. Y traffic reaches gw2 ($((g2b - g2a))/$N), 0 leak to gw1" "$ok" "gw1=$((g1b - g1a))"
+
+# --- Case 3b: Bridge route Y first (learnt on R2), then standalone X ---
+ip route del 203.0.113.0/24; ip route del 203.0.114.0/24; ip neigh del 198.51.101.2 dev br_nh0.10
+sleep 2
+ping -c 3 -W 1 198.51.101.2 >/dev/null
+ip route add 203.0.114.0/24 via 198.51.101.2 dev br_nh0.10
+sleep 2
+ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R1.10"
+ping -c 3 -W 1 198.51.100.2 >/dev/null
+sleep 2
+ip route show 203.0.114.0/24 | grep -q "rt_offload" && ip route show 203.0.113.0/24 | grep -q "rt_trap" && ok=1 || ok=0
+check "3c. standalone X traps when bridge route Y holds learnt entry" "$ok"
+
+echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

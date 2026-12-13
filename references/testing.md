@@ -46,6 +46,12 @@ Kernel: `CONFIG_NET_L3_MASTER_DEV=y` (VRF). For measurements also `KERNEL_PERF_E
 
 Check these before looking into the driver:
 - busybox `ping` does not know `-i 0.1`; the test drops the error and never sends a packet. Use iputils.
+- **musl `getopt()` does not permute options after positional arguments.** Upstream `router_broadcast.sh` puts
+  `-c 10 -i 0.1 -w $PING_TIMEOUT -b` after `$dip`; musl stops parsing at `$dip` and tries to resolve `-b` as a
+  hostname (`ping: -b: Try again`), leaving 14/16 cases red even on veth pairs. Move all flags before `$dip`.
+- **Stale `smcrouted` or missing `l3mdev` rules poison later tests.** A leftover `smcrouted` breaks `router`
+  (Multicast MAC mismatch); run `pkill -x smcrouted` between tests. If a custom L3 script removes the `l3mdev`
+  policy rule, all later VRF selftests fail until `ip -4/-6 rule add pref 1000 l3mdev` is restored.
 - `readlink -e` missing: every script ends with rc=0 and not a single `TEST:` line. Count TEST lines, not rc.
 - `local_termination` (6.18) looks for `msg type :`, tcpdump 4.99 prints `msg type:`: 27 PTP cases red.
 - Sender and receiver are the same switch, so its own MACs are in its tables. Effects from that do not happen in real use.
@@ -67,8 +73,13 @@ Check these before looking into the driver:
   then read 0 bps. Measure like a real host NIC: `ethtool -K <host port> hw-tc-offload off` for that test.
 - **The switch CPU is a weak traffic source.** mausezahn on an RTL8380 sends about 1250 frames/s of 1000 bytes (about
   10 Mbit/s) and about 33 Mbit/s with 8000-byte frames. Rates in `tc_police` (10 Mbit/s, 2000 pps), `sch_tbf_root`
-  (400 Mbit/s) and the backlog of `sch_red` are out of reach; lower them below what the CPU sends and say so with the
-  result. A policer that drops nothing (its drop counter stays at 0) was never reached.
+  (400 Mbit/s), `sch_ets` (1 Gbit/s slowpath bottleneck) and the backlog of `sch_red` are out of reach; lower them
+  below what the CPU sends and say so with the result. A policer that drops nothing (its drop counter stays at 0)
+  was never reached.
+- **Fixed-sleep rate tests drift high on slow CPUs.** `sch_tbf_core.sh` runs `tc -j -s ... | jq` twice around
+  `sleep 10` and divides by hardcoded `10` s. Under `mausezahn` load on a 500 MHz MIPS core, `tc | jq` takes
+  0.5-1.0 s per call, stretching the real window to 10.6-11.2 s (+6..11 % fake overshoot while the hardware shaper
+  itself is within 0.3 %). Check rates against `/proc/uptime` wall-clock time and hardware port MIBs.
 - A test stopped by a time limit looks like "passed what ran". Check that the last case of the script was reached.
 - `mausezahn` (netsniff-ng 0.6.8 and 0.6.9) builds broken VLAN frames with `-Q` on these big-endian CPUs: it copies
   the TCI and the EtherType after the tag byte by byte in memory order, so `-Q 10` goes out as VLAN 2560 and the
@@ -96,6 +107,9 @@ The kernel interface (no driver can do it today):
   shared L2 entry and the other group stops arriving there. Needs a bridge/DSA change: the series "pair the MDB
   additions and deletions" (netdev, v2 2026-12, see openwrt#27138) fixes it on RTL8380 (0/100 -> 100/100, the MDB
   selftests unchanged). Flooding hides it when the driver ignores `mcast_flood`.
+- `mirror_vlan` (2/4 red): Linux DSA core limitation, not a chip bug. Mirroring egress to a foreign target (a VLAN
+  upper such as `lan3.555`) mirrors to the CPU port and re-enters RX with `offload_fwd_mark=1`. Test hardware egress
+  mirroring directly with `skip_sw` to a switch port instead.
 
 A deliberate choice:
 - `bridge_mdb` IPv6 include/exclude: the test uses ff0e::1, whose MAC 33:33:00:00:00:01 is the one of ff02::1. The
@@ -104,15 +118,38 @@ A deliberate choice:
 A limit of the chip:
 - `sch_red`: RTL838x has no RED/WRED in hardware; the test hangs a software `red` under an offloaded `tbf`, and frames
   the switch bridges never pass the software qdisc (no backlog, no marks, a division by zero in the script).
+- `tc_actions` `mirred redirect` (`skip_sw`) on RTL838x: `PORT_ISO_CTRL` drops front-port redirects even with
+  `force=1` (`PORT_ISOLATION_DROP`), and combining `COPY_TO_PORT + DROP` (`r[17] |= 0x4000` in the IACL action)
+  drops the copy as well. `2nd_vlan_push` (`skip_sw`) also fails because RTL838x lacks multi-chain `goto chain`
+  and egress ACL offload.
+- `tc_flower` (`skip_sw`) on RTL838x: `ip_ttl`, `mpls_*`, `erspan_opts` have no PIE match fields, and `ip_flags`
+  fails because `act_gact` rejects `continue`. The other 8 hardware-capable cases (`dst_mac`, `src_mac`, `dst_ip`,
+  `src_ip`, `VLAN`, `PCP`, `ip_tos`, `indev`) can all pass.
 
 The test on these CPUs:
 - `bridge_mld` "exclude timeout": the case works with 5 s timers, too short for these CPUs; red with veth pairs as well.
+- `net/forwarding/sch_ets.sh`: this is a slowpath/veth driver (`tbf rate 1Gbit` at root, `ets` as `parent 1:` over
+  VLAN-upper bridges). `ets` is never offloaded as a non-root qdisc, and `mausezahn` never saturates 1 Gbit/s on the
+  switch CPU, so all bands split 50/50. `ets_test_plug` also needs `sch_plug`, which OpenWrt does not package.
 
 Not offloaded yet (driver work, check open PRs first):
 - `bridge_vlan_mcast` "flood unknown vlan multicast packets to router port only": was listed here (multicast router
   ports, openwrt#18780), but on RTL8380 it passed once mausezahn was fixed (see above; not an A/B in one image).
   Recheck with a fixed mausezahn before working on router ports.
-- `tc_actions` `mirred redirect` with `skip_sw`, and on main also `gact ok` (the tc `pass` action).
+- `tc_actions`: on main, `gact ok` (the tc `pass` action) is not offloaded yet.
+
+### Additional Realtek regression tests (`tests/`)
+
+Upstream `net/forwarding` tests assume separate per-port/per-RIF L3 adjacency tables and distinct neighbour MACs,
+so they miss Realtek-specific failure modes on a shared `(MAC, VID)` L2 table. The `tests/` directory holds
+parameterized, family-neutral scripts for those gaps:
+- `tests/bridge-leave-vlan-crash.sh`: leaving a VLAN-unaware bridge with a VLAN upper active.
+- `tests/fdb-cross-db-vlan.sh`: tagged `DSA_DB_PORT` host FDB install/cleanup on `bridge_leave` and cross-DB
+  preservation between `DSA_DB_PORT` and `DSA_DB_BRIDGE`.
+- `tests/nexthop-conflicts.sh`: shared gateway `(MAC, VID)` across standalone routes, static bridge FDBs, and
+  bridge routes.
+- `tests/l3-isolation.sh`: hardware L3 routing across `PORT_ISO_CTRL` boundaries.
+- `tests/qos-ets-qtbf.sh`: root ETS (SP + DWRR) and simultaneous per-queue TBF shaping.
 
 ## Hardening kernel
 
@@ -179,9 +216,10 @@ Meaningful debugfs entries in the modules are welcome for state that only the dr
 
 ## Counters
 
-- **Know what a counter counts before reading it.** On rtl_otto the `tx_packets`/`rx_packets` of a switch port
-  (`/sys/class/net/<port>/statistics`, `ip -s link`) come from the hardware MIB via `get_stats64`, so they count what
-  the switch sends, not what the CPU sends. Other drivers report the kernel's own count there.
+- **Know what a counter counts before reading it.** On rtl_otto the `tx_packets`/`rx_packets`/`tx_bytes`/`rx_bytes`
+  under `/sys/class/net/<port>/statistics` (`ip -s link`) and `ethtool -S --groups eth-mac` come from the hardware
+  MIB via `get_stats64`, so they count what the switch forwards on the wire. In contrast, plain `ethtool -S <port>`
+  reports the CPU/netdev `tx_bytes`/`tx_packets` at the top, which stay at 0 for hardware-bridged traffic.
 - **Calibrate drop reason counters** (debugfs `realtek_otto_stats/drop_counters`, read-to-clear) with a drop you cause
   on purpose before you trust a reason name; the SDK leaves several of them unnamed. A broadcast that port isolation
   keeps from one port is no drop (the frame still goes elsewhere) and is not counted; use a unicast to a learnt address.

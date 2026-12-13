@@ -20,7 +20,10 @@ features, one solution for all SoC families, small reviewable PRs.
   already do. Mainline drivers are the template; name the one you followed in the PR.
 - **Before a driver-side notifier or scan, read what the core already tells the driver** and which `ds->` flags gate
   it. Example: DSA calls `port_set_host_flood()` when a port turns promiscuous (as bridge ports do when a VLAN upper of
-  the bridge has an address of its own), but only if `dsa_switch_supports_uc_filtering()`.
+  the bridge has an address of its own), but only if `dsa_switch_supports_uc_filtering()`. Also note that
+  `dsa_fdb_present_in_other_db()` compares only within the same `db.type` (`net/dsa/dsa.c`); on switches where
+  non-zero VIDs share L2 keys across `DSA_DB_PORT` and `DSA_DB_BRIDGE`, check both host database types before removing
+  a CPU-port entry.
 - **Family differences as data or callbacks** in the family config, never as `if (family)`.
 - **Names:** `otto_` for files and types, `otto_dsa_*` in the DSA driver, `rteth_*` in the ethernet driver, the family
   as `_838x_`. A name says what the thing does.
@@ -47,6 +50,9 @@ features, one solution for all SoC families, small reviewable PRs.
    out to be documented usage examples. Table layouts are in `src/hal/chipdef/<family>/rtk_<family>_tableField_list.c`
    (offset over the whole entry and length per field); check a driver's bit layout against them with a script, not by
    eye. The dms-1250 tree has only a dangling link for `maple`; https://github.com/reyalo/Realtek has all four.
+   Check register semantics for every family that shares a config field: identical bit names can differ in scope
+   across chips (RTL838x distinguishes 2-bit `KEEP_FORMAT` from `KEEP_CONTENT`, whereas RTL839x/93xx only have 1-bit
+   `ITAG_KEEP`, which freezes the VID like `KEEP_CONTENT` and breaks hardware routing on standalone ports).
 2. **Check what others already did.** See `references/upstream-check.md`. Many people work on this target at the same
    time; a quick search saves a duplicate PR.
 3. **Find the kernel selftest** that covers the area and run it on plain main before you change anything (section 3).
@@ -58,7 +64,8 @@ Details, package list and pitfalls: `references/testing.md`.
 
 - The DSA selftests (`tools/testing/selftests/drivers/net/dsa/`, links to `net/forwarding/`) run on the switch itself
   with two cable loops (four ports); a few (`tc_police`) need a third. Run them on main and with your patch; a PR
-  that turns tests green says so.
+  that turns tests green says so. Additional Realtek-specific regression tests (L3 next-hop conflicts, port-isolation
+  routing, cross-DB VLAN FDBs, bridge-leave crash, hardware ETS + queue TBF) live in `tests/`.
 - **A red test is not a red driver.** Check first that the test sent anything and parsed the output right (busybox
   tools, tcpdump formats). Some red cases come from the kernel interface, a deliberate choice or the test's timing on
   these CPUs, others are features the driver does not offload yet; the list is in `references/testing.md`. Do not
@@ -96,7 +103,9 @@ Details and a briefing template: `references/device-and-agents.md`.
   reasoning in the prompt). People here mostly use the same assistant, so a fresh session of it shares its blind spots.
   The prompt of the `openwrt-ai` review bot is public (`openwrt/actions-shared-workflows`,
   `llm-review-prompts/llm-pr-review.md`, rules in `.github/llm-review-rules.md`); run your diff through it first.
-- **Every commit builds on its own** and passes checkpatch. `Assisted-by:` trailer for the AI part; the human
+- **Every commit builds on its own** and passes checkpatch. Keep every non-URL line in commit messages and trailers
+  (including `Tested-by:`) at most 100 characters wide: `checkpatch.pl` exempts trailers, but OpenWrt's CI commit-lint
+  does not. `Assisted-by: agent:model` trailer (colon format, so `checkpatch.pl` accepts it) for the AI part; the human
   signs off and has read the change.
 - **Say what was not tested**, especially other families. Ask someone with that family for a test and a `Tested-by`
   before the PR leaves draft.
