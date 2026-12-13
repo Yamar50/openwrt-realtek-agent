@@ -38,10 +38,12 @@ features, one solution for all SoC families, small reviewable PRs.
   belong there, not into code comments; keep those short and free of references like "above" that break on the
   next edit.
 - **Small things reviewers catch:** `regmap_set_bits()`/`regmap_clear_bits()` instead of `regmap_update_bits()` with
-  the same mask; remove defines that became unused; never pass negative or unvalidated port numbers to
-  `dsa_is_user_port(ds, p)` (`include/net/dsa.h` dereferences `dsa_to_port(ds, p)->type` without a NULL check --
-  check `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)` instead); check every factual statement in commit and PR
-  text (function names, register bits, "X does Y") against the code and the measurement log after the last review round.
+  the same mask; guard switchdev callbacks with their change mask (e.g. `flags.mask` in `port_bridge_flags()`) so
+  unrelated updates do not trigger redundant hardware table read-modify-writes; remove defines that became unused;
+  never pass negative or unvalidated port numbers to `dsa_is_user_port(ds, p)` (`include/net/dsa.h` dereferences
+  `dsa_to_port(ds, p)->type` without a NULL check -- check `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)`
+  instead); check every factual statement in commit and PR text (function names, register bits, "X does Y") against the
+  code and the measurement log after the last review round.
 
 ## 2. Before writing code
 
