@@ -71,8 +71,9 @@ reset state. Without the control that would have looked like a regression of the
   For a pure compile check copy the changed driver files into the already prepared tree under
   `build_dir/.../linux-<version>/` and build only that directory with Kbuild; keep the full build for images.
 - **One build tree, one user at a time.** A compile check that copies driver files into the kernel tree of the build
-  tree changes what an image build running there compiles. Check that no build runs before a quick compile, or keep a
-  second tree for compile checks.
+  tree changes what an image build running there compiles, and moving the tree to a new base in the middle of a build
+  destroys that build. Let every script that touches the tree (compile check, base update) refuse while a `make` runs
+  in it, or keep a second tree for compile checks. A step called "flash" in a pipeline may still be building.
 - **Device image first.** When a change needs both a test image and compile checks (per-commit builds, other families
   or targets), build the image that goes onto the test device first and start the test run; the other builds follow
   while the device tests. The device run is the long pole, compile checks are not.

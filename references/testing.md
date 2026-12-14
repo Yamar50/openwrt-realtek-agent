@@ -207,6 +207,11 @@ long test runs.
 - **Put a counter on the path the packets really take.** Follow the caller down from where the work starts, not the
   function whose name fits: `__skb_get_hash_net()` dissects and hashes by itself, the similar `___skb_get_hash()` is
   only used by `skb_get_hash_perturb()`. A counter in the wrong function stays at zero and costs a whole run.
+- **A test for one PR runs on main plus that PR alone.** A setup that worked on your full stack can measure nothing on
+  the PR: on main a standalone switch port drops tagged frames for its VLAN upper at ingress
+  (`dot1dTpPortInDiscards`), so a "gateway" on such a port with a VLAN device answered nothing until a later series
+  made standalone ports VLAN-unaware. Build test hosts on standalone ports untagged, and let the test ping every leg
+  before it measures.
 - **Check before a long run that the setup does what you think.** The traffic path works (a ping through the device;
   the selftests stop the firewall, and with it NAT), every new counter moves in a short trial, and the change is active
   in the running image. A run with zeros or timeouts is no result; the script should refuse to start instead.

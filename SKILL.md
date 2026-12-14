@@ -34,6 +34,12 @@ features, one solution for all SoC families, small reviewable PRs.
 - **No false promises to the kernel:** reject what the hardware cannot do exactly (return an error, do not fake it).
 - **Walk through orders and error paths** before submitting: delete after move, failed replace, full tables, insertion
   order. One sentence in the PR says that you did.
+- **State spread over several hardware entries has no atomic write.** Order the writes so that every intermediate
+  state handles every frame right (the catch-all entry goes in before the narrower one relies on it, and out after),
+  and when a write fails, fall back to one entry that is right on its own (e.g. a trap of the whole match to the CPU).
+  A function that reads such state back checks every entry the state relies on, not only the first. Setup that later
+  code relies on (a PIE template, a reserved table range) fails the setup when it cannot be done; logging and going on
+  leaves later code working on hardware that is not there.
 - **A new trap needs a decoder that knows it.** When a change makes the switch trap a kind of frame it forwarded or
   dropped before (port moves, new source addresses, a new reason), check per family that `rteth_*_decode_tag()`
   clears `l2_offloaded` for it, or the bridge receives it with `offload_fwd_mark` and does not forward it. The
