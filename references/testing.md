@@ -52,9 +52,24 @@ Check these before looking into the driver:
 - **Stale `smcrouted` or missing `l3mdev` rules poison later tests.** A leftover `smcrouted` breaks `router`
   (Multicast MAC mismatch); run `pkill -x smcrouted` between tests. If a custom L3 script removes the `l3mdev`
   policy rule, all later VRF selftests fail until `ip -4/-6 rule add pref 1000 l3mdev` is restored.
+  The other way round, `l3mdev` rules left after the VRF selftests make rtl_otto suspend L3 route offload (the log
+  says "IPv4 forwarding offload suspended by the policy rules"), and a later L3 test outside a VRF sees routes trapped to
+  the CPU. Delete them once no VRF is left (the runner's cleanup should do it).
 - `readlink -e` missing: every script ends with rc=0 and not a single `TEST:` line. Count TEST lines, not rc.
 - `local_termination` (6.18) looks for `msg type :`, tcpdump 4.99 prints `msg type:`: 27 PTP cases red.
 - Sender and receiver are the same switch, so its own MACs are in its tables. Effects from that do not happen in real use.
+- **Host and switch port of a selftest loop share the switch MAC** unless the runner changes it, and with it the IPv6
+  link-local address. DAD then fails on whichever side comes up later, and neighbour entries point at the switch's own
+  MAC; IPv4 and IPv6 cases between them turn red or green with link timing. If the router port loses DAD it has no
+  link-local and sends no neighbour solicitation at all: `router` ping6 and ipv6_sip_equal_dip fail in alternate runs,
+  on main as with a patch. Give the host ports (p1, p4, p6 of the topologies) a locally administered MAC **before any
+  test port comes up** (take all test ports down first, so DAD starts over), then wait until no address is tentative;
+  a per-test change, and `STABLE_MAC_ADDRS` in forwarding.config, come too late because the ports are already up.
+  Leave the switch ports on the switch MAC, or routes out of them stay in software on families with a single switch
+  MAC.
+- **When calling a selftest directly, set the environment the runner sets.** `lib.sh` defaults `PING6` to `ping6`, which
+  is the busybox applet on OpenWrt; it rejects `-i 0.1`, the error is dropped, and `ping6` cases fail without a single
+  packet on the wire. `export PING6="ping -6"` first.
 - **A cable loop on the switch is no test bed for routing or next hops.** Both ends share one L2 table: VLAN devices
   on the far port inherit the switch MAC unless you give them their own, and a frame routed out of one port comes
   back in at the other, hits the static next hop entry there and is dropped by port isolation at the second
@@ -150,6 +165,13 @@ parameterized, family-neutral scripts for those gaps:
   bridge routes.
 - `tests/l3-isolation.sh`: hardware L3 routing across `PORT_ISO_CTRL` boundaries.
 - `tests/qos-ets-qtbf.sh`: root ETS (SP + DWRR) and simultaneous per-queue TBF shaping.
+
+## What a build of one subtarget covers
+
+rtl_otto (`rtl_otto_dsa-objs`) and the ethernet driver (`rtl838x_eth.c`) compile the code of all four families in every
+subtarget, without family `#ifdef`s: an rtl838x build already compiles the RTL839x/RTL93xx functions and configs. A build
+of the other subtargets adds only their kernel configuration (e.g. the `CONFIG_IP_MULTIPLE_TABLES` paths in otto_l3.c),
+not other code.
 
 ## Hardening kernel
 

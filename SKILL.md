@@ -23,7 +23,10 @@ features, one solution for all SoC families, small reviewable PRs.
   the bridge has an address of its own), but only if `dsa_switch_supports_uc_filtering()`. Also note that
   `dsa_fdb_present_in_other_db()` compares only within the same `db.type` (`net/dsa/dsa.c`); on switches where
   non-zero VIDs share L2 keys across `DSA_DB_PORT` and `DSA_DB_BRIDGE`, check both host database types before removing
-  a CPU-port entry.
+  a CPU-port entry. In `port_bridge_join()`, `-EOPNOTSUPP` leaves the bridge in software (with the extack message
+  as a warning), any other error fails the enslavement. Entries of a bridge database without a VID (the bridge's
+  own address, host and MDB entries) are not replayed when `vlan_filtering` changes, so a driver that keeps them
+  in a VID of its own must keep that VID for the bridge's lifetime.
 - **Family differences as data or callbacks** in the family config, never as `if (family)`.
 - **Names:** `otto_` for files and types, `otto_dsa_*` in the DSA driver, `rteth_*` in the ethernet driver, the family
   as `_838x_`. A name says what the thing does.
@@ -31,6 +34,12 @@ features, one solution for all SoC families, small reviewable PRs.
 - **No false promises to the kernel:** reject what the hardware cannot do exactly (return an error, do not fake it).
 - **Walk through orders and error paths** before submitting: delete after move, failed replace, full tables, insertion
   order. One sentence in the PR says that you did.
+- **A new trap needs a decoder that knows it.** When a change makes the switch trap a kind of frame it forwarded or
+  dropped before (port moves, new source addresses, a new reason), check per family that `rteth_*_decode_tag()`
+  clears `l2_offloaded` for it, or the bridge receives it with `offload_fwd_mark` and does not forward it. The
+  marking differs: RTL838x/RTL839x set flag bits, RTL93xx set a reason code for some traps and only a flag for others
+  (e.g. `L2_DYN_PMV` with reason 0). The RX CPU tag layout is in the SDK (`system/include/private/drv/nic/nic_rtl9300.h`,
+  `nic_rtl9310.h`), the flag-to-reason mapping in `system/drv/nic/nic_rtl9300.c`.
 - **Robustness before speed**; show numbers when a hot path changes.
 - **Commit text: what and why in two to four sentences, then how it was tested** (which tests, before and after, on
   which SoC, what was not tested). The reviewer works from the commit plus his own checks, not from a device: the
@@ -40,6 +49,8 @@ features, one solution for all SoC families, small reviewable PRs.
 - **Small things reviewers catch:** `regmap_set_bits()`/`regmap_clear_bits()` instead of `regmap_update_bits()` with
   the same mask; guard switchdev callbacks with their change mask (e.g. `flags.mask` in `port_bridge_flags()`) so
   unrelated updates do not trigger redundant hardware table read-modify-writes; remove defines that became unused;
+  use the driver's enums for hardware encodings (e.g. `enum otto_l2_action` for L2 action fields) instead of local
+  defines, and switch a line you touch that still uses such a define;
   never pass negative or unvalidated port numbers to `dsa_is_user_port(ds, p)` (`include/net/dsa.h` dereferences
   `dsa_to_port(ds, p)->type` without a NULL check -- check `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)`
   instead); check every factual statement in commit and PR text (function names, register bits, "X does Y") against the
@@ -74,6 +85,19 @@ Details, package list and pitfalls: `references/testing.md`.
   tools, tcpdump formats). Some red cases come from the kernel interface, a deliberate choice or the test's timing on
   these CPUs, others are features the driver does not offload yet; the list is in `references/testing.md`. Do not
   write a red case off as a limit of the chip before you have read what the chip can do (section 2).
+  **Read `references/testing.md` in full before interpreting any red case.** In short:
+  1. Did the test send anything? Capture on the ports; busybox `ping`/`ping6` drop `-i 0.1` silently, so
+     `export PING6="ping -6"` (iputils) when calling a test directly, as the runner does.
+  2. Do host and switch port of a cable loop share a MAC? Then they share the IPv6 link-local, and DAD and
+     neighbour discovery between them depend on timing. Give the host ports their own MAC before the ports come up.
+  3. Leftovers of earlier tests or scripts: `smcrouted`, removed `l3mdev` rules, `br-test*` devices.
+  4. Run the red case on veth pairs (`NETIF_TYPE=veth`, `NETIF_CREATE=yes`): red there too, not the switch.
+  5. Narrow it down inside the real selftest (`TESTS=<case>`, `PAUSE_ON_FAIL=yes` to read the state at the failure),
+     not in a hand-made copy that may pass while the test fails.
+  6. "Random" failures are almost always state from setup or teardown; count runs per boot before calling it flaky.
+     When the setup turns out broken during a run, stop the run, fix the setup and start again; do not interpret
+     what it produced. Let scripts wait for the state a step needs (carrier, no tentative address, an FDB entry)
+     instead of a fixed `sleep`.
 - **Hardening kernel** (lockdep, atomic sleep, DMA API debug, slab and list checks) on the test device before a PR.
   It finds bugs that every functional test passes.
 - **Registers with `devmem`, not debugfs.** No new debugfs files for register dumps. Meaningful debugfs entries in the
@@ -115,6 +139,9 @@ Details and a briefing template: `references/device-and-agents.md`.
   before the PR leaves draft.
 - **After a force-push, say what changed since the last review** in one or two sentences, so later rounds only need
   to read the new part.
+- **Check a new head before it is signed and pushed:** `git range-diff` against the head the PR has now; the base with
+  `git merge-base --is-ancestor` (do not guess "older" or "newer"); every code change mapped to a review comment or
+  named in the commit text; a `Tested-by` only on commits whose code the tester ran.
 - **Comments:** only where someone asked something, two or three sentences, no measurement series. Overviews and ideas
   go into your fork or the shared issue tracker, not into PR threads. In `openwrt/openwrt` an agent may draft a comment
   that a human reads and approves; `openwrt/packages` has an explicit AI policy (`AI_POLICY.md`), follow it there.
