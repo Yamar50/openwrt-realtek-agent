@@ -71,6 +71,15 @@ features, one solution for all SoC families, small reviewable PRs.
   `dsa_to_port(ds, p)->type` without a NULL check -- check `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)`
   instead); check every factual statement in commit and PR text (function names, register bits, "X does Y") against the
   code and the measurement log after the last review round.
+- **Initialise table entry structs (`= {}`) before a lookup fills them.** The family readers do not all write every
+  field (the RTL838x/RTL839x L2 readers never set `is_trunk`), a lookup hit returns the entry as the reader left it,
+  and OpenWrt builds with `CONFIG_INIT_STACK_NONE`. A check on such a field then depends on stack garbage, and an
+  unrelated patch that changes the stack frame flips the result: a test that turns red or green with a series that
+  does not touch the code in question points at uninitialised data.
+- **Keep large structs off the stack.** OpenWrt builds the kernel with a 1024-byte frame limit as an error
+  (`-Werror=frame-larger-than`); `struct pie_rule` is a few hundred bytes, and a fourth one in a function (or in a
+  helper the compiler inlines) breaks the build. Reuse a rule that is no longer needed as a buffer, or pass one in.
+  checkpatch does not see this, only a compile does.
 
 ## 2. Before writing code
 

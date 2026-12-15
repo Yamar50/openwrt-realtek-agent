@@ -84,6 +84,10 @@ Check these before looking into the driver:
   boot (0/20), but tagged (20/20) as soon as any bridge had added and removed VID 10. An earlier "20/20 tagged"
   measurement had run after other tests and hid the bug. Prove a fix first after a cold boot, and check that setup
   writes every field a fast path reads (a dump of the table rows in question settles it).
+- **Stop the firewall before traffic tests on ports outside the LAN bridge.** OpenWrt's fw4 answers pings to an
+  address on such a port with "port unreachable" and drops what it would forward; a routing test then sees the CPU
+  forward nothing and looks like a black hole in the driver. Check for a forward hook (`nft list ruleset | grep
+  "hook forward"`) and abort instead of measuring.
 - **Check what a test needs before running it**, not after: every `require_command` in the test and the scripts it
   sources, the tools it calls without checking (`dc`, `bc`), and the kernel parts behind device types and tc actions.
   A missing piece often fails silently: without `ip_gre` both erspan cases of `tc_flower` are red, skip_hw included,

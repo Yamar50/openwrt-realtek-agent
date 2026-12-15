@@ -23,6 +23,10 @@ if [ -z "$R1" ] || [ -z "$P1" ] || [ -z "$R2" ] || [ -z "$P2" ]; then
 	exit 2
 fi
 
+# A firewall (fw4) rejects input and forwarding on ports outside its zones: every case then fails
+if nft list ruleset 2>/dev/null | grep -q "hook forward"; then
+	echo "ABORT: a firewall forward hook is active (OpenWrt: /etc/init.d/firewall stop)"; exit 1
+fi
 for cmd in ip ping; do
 	command -v "$cmd" >/dev/null 2>&1 || { echo "ABORT: missing $cmd"; exit 1; }
 done
@@ -46,6 +50,11 @@ check() {
 	else
 		FAIL=$((FAIL + 1))
 		printf "FAIL: %-56s %s\n" "$name" "$detail"
+	fi
+	# DUMP=1: the driver's view after every check (rtl_otto debugfs)
+	if [ -n "${DUMP:-}" ]; then
+		grep -E '203\.0\.113' /sys/kernel/debug/realtek_otto_l3/routes 2>/dev/null | sed 's/^/   pie: /'
+		grep -v ': 0$' /sys/kernel/debug/realtek_otto_stats/drop_counters 2>/dev/null | sed 's/^/   drop: /'
 	fi
 }
 
@@ -112,7 +121,7 @@ sleep 2
 ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R1.10"
 ping -c 3 -W 1 198.51.100.2 >/dev/null
 ip netns exec iso_cl1 ping -c 3 -W 1 192.0.2.1 >/dev/null
-ip netns exec iso_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null
+ip netns exec iso_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null || echo "WARN: client on $P2 does not reach 192.0.3.1, case below measures nothing"
 sleep 2
 
 ip route show 203.0.113.0/24 | grep -q "rt_offload" && ok=1 || ok=0
@@ -133,7 +142,7 @@ ip link add br_iso0 type bridge vlan_filtering 1
 ip addr add 192.0.3.1/24 dev br_iso0
 ip link set br_iso0 up; ip link set "$R2" master br_iso0
 sleep 3
-ip netns exec iso_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null
+ip netns exec iso_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null || echo "WARN: client on $P2 does not reach 192.0.3.1, case below measures nothing"
 [ -r "$DROPS" ] && cat "$DROPS" >/dev/null
 g0=$(rx_pkt iso_gw1 "$P1.10"); c0=$(tx_pkt "$R1.10")
 ip netns exec iso_cl2 ping -c "$N" -i 0.05 -W 1 -q 203.0.113.1 >/dev/null 2>&1 || true

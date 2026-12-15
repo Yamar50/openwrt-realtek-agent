@@ -9,14 +9,15 @@
 #
 # Cases covered (all using the same gateway MAC in VID 10):
 #   1. Standalone route X (R1.10) vs. standalone route Y (R2.10):
-#      X stays rt_offload (100/100 HW, 0 CPU TX), Y traps (rt_trap), 0 leak.
+#      X stays rt_offload (all frames in hardware), Y traps (rt_trap), 0 leak.
 #   2. Standalone route X (R1.10) vs. static bridge FDB on bridged R2:
 #      both orders (FDB added after X, and X added after FDB) -> X traps,
-#      bridge FDB stays, 100/100 via CPU, 0 leak to R2.
+#      bridge FDB stays, all frames via CPU, 0 leak to R2.
 #   3. Standalone route X (R1.10) vs. bridge route Y (br0.10 on R2):
 #      3a. X first, then bridge route Y -> Y traps (must not reuse X's static
-#          standalone next-hop!), X stays rt_offload (100/100 HW), 0 leak.
-#      3b. Y first (dynamic learnt on R2), then X -> X traps, Y stays offloaded.
+#          standalone next hop), X stays rt_offload.
+#      3b. Y's traffic reaches its gateway behind R2 (via the CPU), 0 leak to R1.
+#      3c. Y first (dynamic, learnt on R2), then X -> X traps, Y stays offloaded.
 #
 # Usage: bash nexthop-conflicts.sh <r1> <p1> <r2> <p2>
 set -u
@@ -29,6 +30,10 @@ if [ -z "$R1" ] || [ -z "$P1" ] || [ -z "$R2" ] || [ -z "$P2" ]; then
 	exit 2
 fi
 
+# A firewall (fw4) rejects input and forwarding on ports outside its zones: every case then fails
+if nft list ruleset 2>/dev/null | grep -q "hook forward"; then
+	echo "ABORT: a firewall forward hook is active (OpenWrt: /etc/init.d/firewall stop)"; exit 1
+fi
 for cmd in ip bridge ping; do
 	command -v "$cmd" >/dev/null 2>&1 || { echo "ABORT: missing $cmd"; exit 1; }
 done
@@ -52,6 +57,12 @@ check() {
 	else
 		FAIL=$((FAIL + 1))
 		printf "FAIL: %-56s %s\n" "$name" "$detail"
+	fi
+	# DUMP=1: the driver's view after every check (rtl_otto debugfs)
+	if [ -n "${DUMP:-}" ]; then
+		grep -i -A2 "$MG" /sys/kernel/debug/realtek_otto_fdb/fdb 2>/dev/null | sed 's/^/   fdb: /'
+		grep -E '203\.0\.11[34]' /sys/kernel/debug/realtek_otto_l3/routes 2>/dev/null | sed 's/^/   pie: /'
+		dmesg | tail -n 3 | sed 's/^/   dmesg: /'
 	fi
 }
 
@@ -110,6 +121,9 @@ ip link set "$P1.20" netns nh_cl1; ip link set "$P1.10" netns nh_gw1
 ip -n nh_cl1 link set lo up; ip -n nh_cl1 addr add 192.0.2.2/24 dev "$P1.20"
 ip -n nh_cl1 link set "$P1.20" up; ip -n nh_cl1 route add default via 192.0.2.1
 ip -n nh_gw1 link set lo up; ip netns exec nh_gw1 sysctl -qw net.ipv4.ip_forward=0
+# Both gateways share one MAC: one that sends on its own (IPv6 RS, MLD) moves the hardware's L2
+# entry to its port and makes a case depend on timing. Only ARP and the measured traffic may move it.
+ip netns exec nh_gw1 sh -c "echo 1 > /proc/sys/net/ipv6/conf/$P1.10/disable_ipv6"
 ip -n nh_gw1 addr add 198.51.100.2/24 dev "$P1.10"; ip -n nh_gw1 link set "$P1.10" up
 
 # Peer namespaces behind P2 (looped to R2) with SAME gateway MAC $MG in VID 10
@@ -120,6 +134,7 @@ ip link set "$P2.20" netns nh_cl2; ip link set "$P2.10" netns nh_gw2
 ip -n nh_cl2 link set lo up; ip -n nh_cl2 addr add 192.0.3.2/24 dev "$P2.20"
 ip -n nh_cl2 link set "$P2.20" up; ip -n nh_cl2 route add default via 192.0.3.1
 ip -n nh_gw2 link set lo up; ip netns exec nh_gw2 sysctl -qw net.ipv4.ip_forward=0
+ip netns exec nh_gw2 sh -c "echo 1 > /proc/sys/net/ipv6/conf/$P2.10/disable_ipv6"
 ip -n nh_gw2 addr add 198.51.101.2/24 dev "$P2.10"; ip -n nh_gw2 link set "$P2.10" up
 
 # --- Case 1: Standalone route X (R1.10) vs. standalone route Y (R2.10) ---
@@ -200,7 +215,7 @@ g1b=$(rx_pkt nh_gw1 "$P1.10"); g2b=$(rx_pkt nh_gw2 "$P2.10")
 [ "$((g1b - g1a))" -eq 0 ] && [ "$((g2b - g2a))" -ge "$N" ] && ok=1 || ok=0
 check "3b. Y traffic reaches gw2 ($((g2b - g2a))/$N), 0 leak to gw1" "$ok" "gw1=$((g1b - g1a))"
 
-# --- Case 3b: Bridge route Y first (learnt on R2), then standalone X ---
+# --- Case 3c: Bridge route Y first (learnt on R2), then standalone X ---
 ip route del 203.0.113.0/24; ip route del 203.0.114.0/24; ip neigh del 198.51.101.2 dev br_nh0.10
 sleep 2
 ping -c 3 -W 1 198.51.101.2 >/dev/null
