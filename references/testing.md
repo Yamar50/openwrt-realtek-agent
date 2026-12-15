@@ -78,6 +78,12 @@ Check these before looking into the driver:
   On RTL838x and RTL839x the isolation mask also applies to frames routed in hardware (there is no
   PORT_ISO_RESTRICT_ROUTE_CTRL as on RTL930x): a route offloaded between ports outside each other's mask drops the
   frame in hardware, loop or not. Route offload on these families has to leave such ingress ports to the CPU.
+- **A table entry the driver never writes keeps its boot value**, and a later test only sees it if nothing touched
+  it before. On RTL8380 the untagged-port masks of VLANs 1-4095 were left alone at setup; once standalone ports no
+  longer had their VLAN uppers' VIDs programmed, frames the switch routed out of `lan8.10` left untagged after a cold
+  boot (0/20), but tagged (20/20) as soon as any bridge had added and removed VID 10. An earlier "20/20 tagged"
+  measurement had run after other tests and hid the bug. Prove a fix first after a cold boot, and check that setup
+  writes every field a fast path reads (a dump of the table rows in question settles it).
 - **Check what a test needs before running it**, not after: every `require_command` in the test and the scripts it
   sources, the tools it calls without checking (`dc`, `bc`), and the kernel parts behind device types and tc actions.
   A missing piece often fails silently: without `ip_gre` both erspan cases of `tc_flower` are red, skip_hw included,

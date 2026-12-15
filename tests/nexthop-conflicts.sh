@@ -109,7 +109,7 @@ ip link add link "$P1" name "$P1.10" address "$MG" type vlan id 10
 ip link set "$P1.20" netns nh_cl1; ip link set "$P1.10" netns nh_gw1
 ip -n nh_cl1 link set lo up; ip -n nh_cl1 addr add 192.0.2.2/24 dev "$P1.20"
 ip -n nh_cl1 link set "$P1.20" up; ip -n nh_cl1 route add default via 192.0.2.1
-ip -n nh_gw1 link set lo up; ip -n nh_gw1 sysctl -qw net.ipv4.ip_forward=0
+ip -n nh_gw1 link set lo up; ip netns exec nh_gw1 sysctl -qw net.ipv4.ip_forward=0
 ip -n nh_gw1 addr add 198.51.100.2/24 dev "$P1.10"; ip -n nh_gw1 link set "$P1.10" up
 
 # Peer namespaces behind P2 (looped to R2) with SAME gateway MAC $MG in VID 10
@@ -119,7 +119,7 @@ ip link add link "$P2" name "$P2.10" address "$MG" type vlan id 10
 ip link set "$P2.20" netns nh_cl2; ip link set "$P2.10" netns nh_gw2
 ip -n nh_cl2 link set lo up; ip -n nh_cl2 addr add 192.0.3.2/24 dev "$P2.20"
 ip -n nh_cl2 link set "$P2.20" up; ip -n nh_cl2 route add default via 192.0.3.1
-ip -n nh_gw2 link set lo up; ip -n nh_gw2 sysctl -qw net.ipv4.ip_forward=0
+ip -n nh_gw2 link set lo up; ip netns exec nh_gw2 sysctl -qw net.ipv4.ip_forward=0
 ip -n nh_gw2 addr add 198.51.101.2/24 dev "$P2.10"; ip -n nh_gw2 link set "$P2.10" up
 
 # --- Case 1: Standalone route X (R1.10) vs. standalone route Y (R2.10) ---

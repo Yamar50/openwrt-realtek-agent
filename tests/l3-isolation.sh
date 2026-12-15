@@ -102,7 +102,7 @@ ip link set "$P2" netns iso_cl2
 
 ip -n iso_cl1 link set lo up; ip -n iso_cl1 addr add 192.0.2.2/24 dev "$P1.20"
 ip -n iso_cl1 link set "$P1.20" up; ip -n iso_cl1 route add default via 192.0.2.1
-ip -n iso_gw1 link set lo up; ip -n iso_gw1 sysctl -qw net.ipv4.ip_forward=0
+ip -n iso_gw1 link set lo up; ip netns exec iso_gw1 sysctl -qw net.ipv4.ip_forward=0
 ip -n iso_gw1 addr add 198.51.100.2/24 dev "$P1.10"; ip -n iso_gw1 link set "$P1.10" up
 ip -n iso_cl2 link set lo up; ip -n iso_cl2 link set "$P2" address 02:00:00:00:04:02
 ip -n iso_cl2 addr add 192.0.3.2/24 dev "$P2"; ip -n iso_cl2 link set "$P2" up

@@ -35,5 +35,12 @@ on ports outside your LAN bridge.
 - On big-endian MIPS switches, `mausezahn -Q` has an upstream byte-order bug
   (netsniff-ng #225); these scripts use Linux 802.1Q VLAN interfaces so they do
   not depend on `mausezahn -Q`.
+- `l3-isolation.sh` and `nexthop-conflicts.sh` put VLAN devices on the far end of
+  the cable loops, which are standalone ports. They need a driver whose standalone
+  ports accept tagged frames; where standalone ports filter by VLAN, tagged frames
+  are dropped at ingress (`dot1dTpPortInDiscards`) and every case that counts
+  traffic fails although the router side works. Check one leg with a ping first.
+- Run them first after a cold boot when they are to prove a fix: a VLAN that an
+  earlier test or bridge touched can hide a table the driver never initialised.
 - Remember to test on the target SoC family and report which SoC, kernel, and
   OpenWrt revision you ran against when posting results in a PR.

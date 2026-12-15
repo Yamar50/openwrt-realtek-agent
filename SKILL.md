@@ -40,6 +40,16 @@ features, one solution for all SoC families, small reviewable PRs.
   A function that reads such state back checks every entry the state relies on, not only the first. Setup that later
   code relies on (a PIE template, a reserved table range) fails the setup when it cannot be done; logging and going on
   leaves later code working on hardware that is not there.
+- **A change that removes a writer must name who writes now.** Dropping a core callback or flag (e.g.
+  `ds->needs_standalone_vlan_filtering`, after which DSA no longer calls `port_vlan_add()` for VLAN uppers of
+  standalone ports) also drops every table field that path wrote. List the fields, and check that setup initialises
+  them or another path keeps them: on RTL8380 the VLAN untag masks were never written at setup, and routed frames
+  out of a standalone port's VLAN upper left untagged after boot. The vendor SDK's init and `*_create`/`*_destroy`
+  functions show which fields the hardware expects to be set before use.
+- **Hardware-routed traffic is invisible to the kernel's neighbour table.** The kernel takes a gateway the switch
+  routes to for an idle one, stops probing it, and its L2 next-hop entry ages out; until the kernel probes again,
+  the route falls back to the CPU in every ageing interval. Report gateways as used from a periodic pass when the
+  hardware shows activity (PIE packet counter, hit bits), as mlxsw and prestera do: Linux has no event for this.
 - **A new trap needs a decoder that knows it.** When a change makes the switch trap a kind of frame it forwarded or
   dropped before (port moves, new source addresses, a new reason), check per family that `rteth_*_decode_tag()`
   clears `l2_offloaded` for it, or the bridge receives it with `offload_fwd_mark` and does not forward it. The
@@ -104,6 +114,9 @@ Details, package list and pitfalls: `references/testing.md`.
      When the setup turns out broken during a run, stop the run, fix the setup and start again; do not interpret
      what it produced. Let scripts wait for the state a step needs (carrier, no tentative address, an FDB entry)
      instead of a fixed `sleep`.
+  7. The same holds the other way round: a green result can come from what earlier tests left in the hardware. A
+     table entry the driver never writes keeps the value from reset or the boot loader until something touches it.
+     Run a test that proves a fix first after a cold boot, before anything else configures the switch.
 - **Hardening kernel** (lockdep, atomic sleep, DMA API debug, slab and list checks) on the test device before a PR.
   It finds bugs that every functional test passes.
 - **Registers with `devmem`, not debugfs.** No new debugfs files for register dumps. Meaningful debugfs entries in the
