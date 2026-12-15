@@ -39,13 +39,20 @@ features, one solution for all SoC families, small reviewable PRs.
   and when a write fails, fall back to one entry that is right on its own (e.g. a trap of the whole match to the CPU).
   A function that reads such state back checks every entry the state relies on, not only the first. Setup that later
   code relies on (a PIE template, a reserved table range) fails the setup when it cannot be done; logging and going on
-  leaves later code working on hardware that is not there.
+  leaves later code working on hardware that is not there. After a failed write, judge what the entries hold now,
+  not what was meant: read them back, as a moved or reused entry may still hold its previous owner's rule, and an
+  empty higher-priority entry lets frames reach a lower one (a shorter prefix). If the fallback is exactly the state
+  that was asked for, report success, or the caller restores the old state; and let the read-back accept the
+  driver's own fallback, or removal takes it for someone else's entry and leaves it behind.
 - **A change that removes a writer must name who writes now.** Dropping a core callback or flag (e.g.
   `ds->needs_standalone_vlan_filtering`, after which DSA no longer calls `port_vlan_add()` for VLAN uppers of
   standalone ports) also drops every table field that path wrote. List the fields, and check that setup initialises
   them or another path keeps them: on RTL8380 the VLAN untag masks were never written at setup, and routed frames
   out of a standalone port's VLAN upper left untagged after boot. The vendor SDK's init and `*_create`/`*_destroy`
-  functions show which fields the hardware expects to be set before use.
+  functions show which fields the hardware expects to be set before use. The same goes for the checks that path
+  made (a reserved VID range refused in `port_vlan_add()`) and for everything else that uses what you change: when
+  a bridge's frames move to another VID, grep every place that derives a VID from a net_device (L3 next hops
+  taking `vlan_dev_vlan_id()` or 0) and map or refuse there as well.
 - **Hardware-routed traffic is invisible to the kernel's neighbour table.** The kernel takes a gateway the switch
   routes to for an idle one, stops probing it, and its L2 next-hop entry ages out; until the kernel probes again,
   the route falls back to the CPU in every ageing interval. Report gateways as used from a periodic pass when the
@@ -143,8 +150,10 @@ Details and a briefing template: `references/device-and-agents.md`.
 - **One build-and-flash subagent per session**, on a cheaper model, reused via messages. It builds, flashes,
   RAM-boots and runs named test scripts, reports raw results in a few lines and does not interpret or commit.
   The main session keeps judgment, code and texts. This saves a lot of tokens per test round.
-- **Build the device image first**, start its test run, and do per-commit or other-family compile checks while the
-  device tests.
+- **Build the device image first**, start its test run, and do the per-commit compile checks while the device tests.
+  Build the other subtargets once, last, on the head that goes out for review: review rounds change the code again,
+  and full builds of all four subtargets beside the image builds only slow every round down (one subtarget already
+  compiles the code of all families, see `references/testing.md`).
 - **A lease file per test device**, so that two runs never hit the same switch at once.
 - **Test device, not production.** Serial console attached; new kernels or big changes first as initramfs (RAM boot),
   then flash.

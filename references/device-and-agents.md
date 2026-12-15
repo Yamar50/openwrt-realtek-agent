@@ -74,8 +74,11 @@ reset state. Without the control that would have looked like a regression of the
   tree changes what an image build running there compiles, and moving the tree to a new base in the middle of a build
   destroys that build. Let every script that touches the tree (compile check, base update) refuse while a `make` runs
   in it, or keep a second tree for compile checks. A step called "flash" in a pipeline may still be building.
-- **Device image first.** When a change needs both a test image and compile checks (per-commit builds, other families
-  or targets), build the image that goes onto the test device first and start the test run; the other builds follow
-  while the device tests. The device run is the long pole, compile checks are not.
+- **Device image first.** When a change needs both a test image and compile checks, build the image that goes onto
+  the test device first and start the test run; the per-commit compile checks follow while the device tests. The
+  device run is the long pole, compile checks are not.
+- **Other subtargets last, once.** A full build of every subtarget takes long and competes with the image builds for
+  the CPU. Order it once, on the head that goes out for review after the device tests and per-commit checks passed,
+  not for the intermediate states of a review round, which the next comment changes again.
 - Writes findings down where the work is tracked (an issue in your fork, a notes file), not only in the chat.
 - When a result looks too good or too bad, checks that the change was really active in that run before believing it.
