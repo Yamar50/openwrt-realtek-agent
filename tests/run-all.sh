@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Runs the tests of this directory one after the other on the switch and prints one table.
 #
-# Usage: bash run-all.sh [-o <dir>] [-b <dir>] [-l <seconds>] [-t "<test> ..."] [-f <free port>] <r1> <p1> [<r2> <p2> [<r3> <p3>]]
+# Usage: bash run-all.sh [-o <dir>] [-b <dir>] [-l <seconds>] [-s] [-t "<test> ..."] [-f <free port>] <r1> <p1> [<r2> <p2> [<r3> <p3>]]
 #   <r> <p>   the two ends of a cable loop; one to three loops. Tests that need more are skipped.
 #   -f <port> one more switch port, for the cases that need another bridge port; no cable needed (default: <r3>)
 #   -t        only these tests (names without .sh)
 #   -o        where the logs go (default /tmp/realtek-tests)
 #   -b <dir>  the logs of an earlier run, say without your patch: list every case and every single check that changed
 #   -l        time limit for one test (default 900)
+#   -s        a skipped test counts as a failure: for a platform where everything is known to run
 #
 # Copy the whole directory to the switch, stop the firewall (/etc/init.d/firewall stop) and start this right
 # after a cold boot: the first test wants VLAN table entries that nothing has written yet. All ports have to be
@@ -18,23 +19,25 @@
 # the kernel log while it ran ("?": the log was overwritten, nothing is known). "left" is what it did not put back:
 # port MAC addresses, masters, network devices, namespaces, policy rules, addresses, qdiscs, forwarding. Result: ok,
 # FAIL (a case failed), ABORT (the test could not run or gave no verdict), TIME (limit), KERNEL, LEFT, or SKIP.
-# The exit code is 0 only if nothing but ok and SKIP is in the table.
+# Exit code: 0 if the table holds only ok and SKIP, and ok at least once; 1 if a test failed, or was skipped with -s;
+# 3 if nothing failed because every test was skipped.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-OUT=/tmp/realtek-tests; ONLY=; FREE=; BASE=; LIMIT=900
-while getopts "o:b:l:t:f:" o; do
+OUT=/tmp/realtek-tests; ONLY=; FREE=; BASE=; LIMIT=900; ALL=
+while getopts "o:b:l:t:f:s" o; do
 	case $o in
 	o) OUT=$OPTARG ;;
 	b) BASE=$OPTARG ;;
 	l) LIMIT=$OPTARG ;;
 	t) ONLY=$OPTARG ;;
 	f) FREE=$OPTARG ;;
-	*) sed -n '5,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	s) ALL=1 ;;
+	*) sed -n '5,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
-if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ] || [ $# -gt 6 ]; then sed -n '5,12s/^# \{0,1\}//p' "$0"; exit 2; fi
+if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ] || [ $# -gt 6 ]; then sed -n '5,13s/^# \{0,1\}//p' "$0"; exit 2; fi
 LOOPS=$(($# / 2))
 R1=$1; P1=$2; R2=${3:-}; P2=${4:-}; R3=${5:-}; P3=${6:-}
 FREE=${FREE:-$R3}
@@ -106,7 +109,7 @@ printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" test PASS FAIL SKIP NOTE kernel
 # Lockdep checks nothing more after its first report. 1: it is active, 0: it has switched itself off, empty: not built in
 lockdep() { awk '/debug_locks:/ {print $2}' /proc/lockdep_stats 2>/dev/null; }
 ld=$(lockdep); [ "$ld" = 0 ] && echo "NOTE: lockdep is off since an earlier report: reboot if you want it to check locking"
-bad=0
+bad=0; good=0; skipped=
 list >"$OUT/list"
 for t in $ONLY; do grep -q "^$t " "$OUT/list" || { echo "ABORT: no test $t"; exit 2; }; done
 # Ctrl-C: the test runs in the background, which makes it deaf to the key; it cleans up when told to end
@@ -117,6 +120,7 @@ while read -r t need args <&3; do
 	if [ "$need" -gt "$LOOPS" ] || [ ! -f "$DIR/$t.sh" ]; then
 		[ -f "$DIR/$t.sh" ] && why="needs $need loops" || why="no $t.sh here"
 		printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" "$t" - - - - - - - "SKIP ($why)"
+		skipped="$skipped $t"
 		continue
 	fi
 	log=$OUT/$t.txt
@@ -149,7 +153,7 @@ while read -r t need args <&3; do
 	grep -q '^ABORT' "$log" && res="ABORT ($(grep -m1 '^ABORT' "$log" | cut -c8-70))"
 	[ -n "$late" ] && res="TIME, $res"
 	[ "$k" != 0 ] && [ "$k" != "?" ] && res="KERNEL, $res"
-	case $res in ok|SKIP*) ;; *) bad=$((bad + 1)) ;; esac
+	case $res in ok) good=$((good + 1)) ;; SKIP*) skipped="$skipped $t" ;; *) bad=$((bad + 1)) ;; esac
 	[ "$ld" = 1 ] && [ "$(lockdep)" = 0 ] && { ld=0; res="$res, lockdep off from here on"; }
 	printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" "$t" "$pass" "$fail" "$skip" "$note" "$k" "$l" "$s" "$res"
 done 3<"$OUT/list"
@@ -181,5 +185,8 @@ if [ -n "$BASE" ]; then
 	[ -s "$OUT/changed" ] && cat "$OUT/changed" || echo "  nothing"
 fi
 rm -f "${OUT:?}/list" "${OUT:?}/before" "${OUT:?}/after"
-echo "logs: $OUT; $bad test(s) not ok"
-[ "$bad" -eq 0 ]
+echo "logs: $OUT"
+echo "$good test(s) ok, $bad not ok, $(echo $skipped | wc -w) skipped${skipped:+:$skipped}"
+[ "$bad" -eq 0 ] || exit 1
+[ "$good" -gt 0 ] || { echo "nothing was tested"; exit 3; }
+[ -z "$ALL" ] || [ -z "$skipped" ]

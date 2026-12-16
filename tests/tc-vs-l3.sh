@@ -97,14 +97,18 @@ echos() {	# echo requests the gateway received, both families
 }
 tx() { cat /sys/class/net/$BR.10/statistics/tx_packets; }
 
-send() {	# <address> [count]: sets GOT (arrived at the gateway) and CPU (forwarded by the CPU)
-	local e0 c0 n=${2:-$N} fam=
+left() { ip netns exec tcl_cl cat "/sys/class/net/$P2/statistics/tx_packets"; }
+send() {	# <address> [count]: sets SENT, GOT (arrived at the gateway) and CPU (forwarded by the CPU)
+	local e0 c0 s0 n=${2:-$N} fam=
 	case $1 in *:*) fam=-6 ;; esac
-	e0=$(echos); c0=$(tx)
+	e0=$(echos); c0=$(tx); s0=$(left)
 	ip netns exec tcl_cl ping $fam -c "$n" -i 0.05 -W 1 -q "$1" >/dev/null 2>&1 || true
 	sleep 1
-	GOT=$(($(echos) - e0)); CPU=$(($(tx) - c0))
+	GOT=$(($(echos) - e0)); CPU=$(($(tx) - c0)); SENT=$(($(left) - s0))
+	# a drop that is only a client that did not send would pass as one
+	[ "$SENT" -ge "$n" ] || { echo "ABORT: the client sent $SENT of $n frames"; exit 1; }
 }
+state() { ip $1 route show "$2" | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }	# <-4|-6> <prefix>
 in_hw() { [ -n "${NOHW:-}" ] || [ "$CPU" -le 2 ]; }
 
 rule() {	# <pref> <address> <action>
@@ -177,9 +181,10 @@ route; ip -6 route replace 2001:db8:113::/64 via 2001:db8:10::2 dev $BR.10
 sleep 3
 send $A
 if [ "$GOT" -ge "$N" ] && ! in_hw; then
-	echo "SKIP: the route is not done by the switch (gw=$GOT/$N cpu_tx=$CPU): nothing to compare tc with"
-	echo "SUMMARY: PASS=0 FAIL=0"
-	exit 0
+	# no flag at all: a driver that offloads no routes
+	[ -n "$(state -4 203.0.113.0/24)" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+	echo "FAIL: 1. the route alone: not done by the switch, gw=$GOT/$N cpu_tx=$CPU $(state -4 203.0.113.0/24)"
+	exit 1
 fi
 [ "$GOT" -ge "$N" ] && ok=1 || ok=0
 check "1. the route alone" $ok "gw=$GOT/$N cpu_tx=$CPU"
@@ -227,7 +232,7 @@ unrule 10
 
 send $A6; g0=$GOT; c0=$CPU
 if [ "$g0" -lt "$N" ] || ! in_hw; then
-	echo "SKIP: 8. IPv6: the route is not done by the switch (gw=$g0/$N cpu_tx=$c0)"
+	check "8. IPv6: the route alone, without a rule" 0 "gw=$g0/$N cpu_tx=$c0"
 elif rule 10 $A6 drop; then
 	send $A6; h=$(hits 10)
 	unrule 10

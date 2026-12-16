@@ -167,6 +167,10 @@ Details and a briefing template: `references/device-and-agents.md`.
   Build the other subtargets once, last, on the head that goes out for review: review rounds change the code again,
   and full builds of all four subtargets beside the image builds only slow every round down (one subtarget already
   compiles the code of all families, see `references/testing.md`).
+- **Kernel selftests: once per release state, plain kernel, only the ones the PR text cites**, on main and on the PR. They
+  are the yardstick a reviewer knows, and they do not share the blind spots of tests you wrote yourself. For everything in
+  between (review rounds, the hardening kernel, stacked PRs) use `tests/run-all.sh`, and on a single PR of a stack only the
+  tests of its area (`-t`). Running both everywhere proves the same thing twice.
 - **A lease file per test device**, so that two runs never hit the same switch at once.
 - **Test device, not production.** Serial console attached; new kernels or big changes first as initramfs (RAM boot),
   then flash.

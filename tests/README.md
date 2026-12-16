@@ -101,8 +101,8 @@ With openwrt#27421 and openwrt#27497 applied, these are left:
 | `two-bridges.sh` 3, 4 | the switch has one FDB per VID, and VLAN-aware bridges with the same VID share it |
 
 On a kernel with lockdep, `host-delivery.sh` can bring up "inconsistent lock state" in
-`macvlan_process_broadcast`: a bug of `macvlan` on 32-bit CPUs (6.18), not of the switch
-driver. Lockdep is off after it, so run the other tests first, or reboot.
+`macvlan_process_broadcast` (the log names `macvlan_common_newlink`, the next symbol an
+OpenWrt module keeps): a bug of `macvlan` on 32-bit CPUs (6.18), not of the switch driver. Lockdep is off after it, so run the other tests first, or reboot.
 
 Without those two pull requests much more is red. Standalone ports drop tagged frames, and the far ends of the
 loops are standalone ports: most of `bridge-multicast.sh` and parts of `bridge-qinq.sh`,
@@ -112,11 +112,17 @@ addresses that are not entered, and there is no route offload on RTL838x. Compar
 `-b` instead of counting red cases. `bridge-leave-vlan-crash.sh` crashes such a kernel: leave
 it out with `-t`, or expect a reboot.
 
+With openwrt#27497 alone, `l3-isolation.sh` 1 to 3, `nexthop-conflicts.sh` 1c, 2b, 3b and
+`lag-hw.sh` 12 are red because the gateway of the test is cabled to the same switch: its port
+finds the next hop entry of the route and drops the frame for port isolation. A gateway of its
+own is not affected.
+
 ### More
 
-- `NOHW=1` makes `bridge-qinq.sh`, `tc-vs-l3.sh` and `lag-hw.sh` accept forwarding by the
-  CPU. With it they pass on veth pairs of any Linux machine, which tells a broken test
-  from a broken switch.
+- What the switch has to do may not be done by the CPU: that is a failure. `NOHW=1` makes
+  the tests accept forwarding by the CPU. A routing test is skipped if the driver leaves no
+  flag (`rt_offload`, `rt_trap`) on the route at all, so offloads no routes. With `NOHW=1`
+  they pass on veth pairs of any Linux machine, which tells a broken test from a broken switch.
 - Run them first after a cold boot when they are to prove a fix: a VLAN that an
   earlier test or bridge touched can hide a table the driver never initialised.
 - Remember to test on the target SoC family and report which SoC, kernel, and

@@ -69,6 +69,16 @@ check() {
 echos() { ip netns exec mv_gw awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else {for (i in k) if (k[i] == "InEchos") print $i}}' /proc/net/snmp; }
 state() { ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
 
+# The switch has to do the routing, or the test says nothing about it. A driver that offloads no routes leaves no
+# flag on them; any other flag than rt_offload means that it does offload routes, but not this one.
+need_offload() {
+	[ -n "${NOHW:-}" ] && return
+	for i in $(seq 1 10); do [ "$(state)" = rt_offload ] && return; sleep 1; done
+	[ -n "$(state)" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+	echo "FAIL: 0. the route is not offloaded: $(state)"
+	exit 1
+}
+
 send() {	# N echo requests from the host, sets GOT and CPU
 	local e0 c0
 	e0=$(echos); c0=$(cat "/sys/class/net/$BR.30/statistics/tx_packets")
@@ -150,8 +160,8 @@ ip netns exec mv_gw ping -c 3 -W 1 198.51.100.1 >/dev/null || { echo "ABORT: the
 sleep 2
 NUD=$(ip neigh show 198.51.100.2 dev $BR.30)
 
+need_offload
 send
-case $(state) in rt_offload) ;; *) echo "NOTE: the route is not offloaded: what follows tests the CPU, not the switch" ;; esac
 [ "$GOT" -ge "$N" ] && ok=1 || ok=0
 check "1. gateway on $R2" "$ok" "gw=$GOT/$N cpu_tx=$CPU route=$(state)"
 

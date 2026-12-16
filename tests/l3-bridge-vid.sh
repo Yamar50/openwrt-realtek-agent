@@ -72,7 +72,17 @@ echos() { ip netns exec vid_gw awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else 
 state() { ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
 tx() { cat "/sys/class/net/$1/statistics/tx_packets" 2>/dev/null || echo 0; }
 
-measure() {	# <name> <egress device>
+# The switch has to do the routing, or the test says nothing about it. A driver that offloads no routes leaves no
+# flag on them; any other flag than rt_offload means that it does offload routes, but not this one.
+need_offload() {
+	[ -n "${NOHW:-}" ] && return
+	for i in $(seq 1 10); do [ "$(state)" = rt_offload ] && return; sleep 1; done
+	[ -n "$(state)" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+	echo "FAIL: 0. the route is not offloaded: $(state)"
+	exit 1
+}
+
+measure() {	# <name> <egress device> <hw: the switch has to route|any: the CPU may, if nothing is lost>
 	local e0 c0 s ok=0
 	ping -c 2 -W 1 198.51.100.2 >/dev/null 2>&1; ip netns exec vid_cl ping -c 2 -W 1 192.0.2.1 >/dev/null 2>&1
 	# the driver may take a moment to move the route
@@ -83,10 +93,14 @@ measure() {	# <name> <egress device>
 	sleep 1
 	GOT=$(($(echos) - e0)); CPU=$(($(tx "$2") - c0))
 	if [ "$GOT" -ge "$N" ]; then
-		if [ "$s" = rt_offload ]; then [ "$CPU" -le 2 ] && ok=1; else ok=1; fi
+		case "${NOHW:+any}${NOHW:-$3}:$s" in
+		hw:rt_offload|any:rt_offload) [ "$CPU" -le 2 ] && ok=1 ;;
+		hw:*) ;;
+		*) ok=1 ;;
+		esac
 	fi
 	check "$1" "$ok" "gw=$GOT/$N cpu_tx=$CPU route=${s:-none}"
-	[ "$s" = rt_offload ] || echo "NOTE: ${1%% *} the route stays with the CPU (${s:-no flag})"
+	[ "$s" = rt_offload ] || [ "$3" = hw ] || echo "NOTE: ${1%% *} the route stays with the CPU (${s:-no flag})"
 }
 
 bridge_new() {	# <name>: VLAN-unaware, with the switch MAC, up, no ports yet
@@ -156,18 +170,19 @@ sleep 4
 ping -c 3 -W 1 198.51.100.2 >/dev/null || { echo "ABORT: the router does not reach the gateway"; exit 1; }
 ip netns exec vid_cl ping -c 3 -W 1 192.0.2.1 >/dev/null || { echo "ABORT: the client does not reach the router"; exit 1; }
 ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR
-measure "1. VLAN-unaware bridge" $BR
+need_offload
+measure "1. VLAN-unaware bridge" $BR hw
 ip link set $BR type bridge vlan_filtering 1; sleep 3
-measure "2. VLAN filtering turned on" $BR
+measure "2. VLAN filtering turned on" $BR any
 ip link set $BR type bridge vlan_filtering 0; sleep 3
-measure "3. VLAN filtering turned off again" $BR
+measure "3. VLAN filtering turned off again" $BR hw
 
 # 4: two bridges built again in the other order, so that reserved VIDs change hands
 if [ -n "$R3" ]; then
 	bridge_new br_vid1; ip link set "$R3" master br_vid1; sleep 2
 	for p in "$R1" "$R2" "$R3"; do ip link set "$p" nomaster; done; sleep 2
 	ip link set "$R3" master br_vid1; sleep 1; join "$R1" "$R2"; sleep 4
-	measure "4. two bridges built again in the other order" $BR
+	measure "4. two bridges built again in the other order" $BR hw
 	ip link del br_vid1
 else
 	echo "SKIP: 4. two bridges built again in the other order (no fifth port given)"
@@ -182,7 +197,7 @@ ip link set $BR address "$RMAC"
 ip addr add 198.51.100.1/24 dev $BR; ip addr add 192.0.2.1/24 dev $BR
 ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR; sleep 2
 join "$R1" "$R2"; sleep 4
-measure "5. route added before the first switch port joined" $BR
+measure "5. route added before the first switch port joined" $BR hw
 ip route del 203.0.113.0/24; ip link del $BR; ip link del vid_d0
 
 # 6 and 7: a route through a VLAN upper, first without VLAN filtering (no VLAN of its own in the switch)
@@ -193,11 +208,11 @@ ip addr add 198.51.100.1/24 dev $BR.10; ip addr add 192.0.2.1/24 dev $BR.20
 sleep 4
 if ping -c 3 -W 1 198.51.100.2 >/dev/null && ip netns exec vid_cl ping -c 3 -W 1 192.0.2.1 >/dev/null; then
 	ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR.10
-	measure "6. VLAN upper, bridge without VLAN filtering" $BR.10
+	measure "6. VLAN upper, bridge without VLAN filtering" $BR.10 any
 	bridge vlan add dev "$R1" vid 10; bridge vlan add dev "$R2" vid 20
 	bridge vlan add dev $BR vid 10 self; bridge vlan add dev $BR vid 20 self
 	ip link set $BR type bridge vlan_filtering 1; sleep 3
-	measure "7. VLAN upper, VLAN filtering turned on" $BR.10
+	measure "7. VLAN upper, VLAN filtering turned on" $BR.10 hw
 else
 	echo "SKIP: 6. and 7. tagged legs do not work (standalone ports that filter by VLAN drop tagged frames)"
 fi

@@ -43,6 +43,7 @@ for p in "$R1" "$P1" "$R2" "$P2"; do
 done
 
 N=20
+MAXCPU=2; [ -n "${NOHW:-}" ] && MAXCPU=99999	# frames the CPU may forward where the switch should
 PASS=0
 FAIL=0
 L3MDEV_V4=0
@@ -161,6 +162,9 @@ ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR.10
 ip -6 route add 2001:db8:113::/64 via 2001:db8:10::2 dev $BR.10
 sleep 3
 
+[ -n "${NOHW:-}" ] || ip route show 203.0.113.0/24 | grep -q "rt_offload\|rt_trap" ||
+	{ echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+
 # 1. IPv4 HW forwarding (CPU egress tx=0, TTL decremented from 64 to 63)
 cap_start "icmp[icmptype] = icmp-echo and dst 203.0.113.1"
 t0=$(tx_pkts $BR.10)
@@ -168,7 +172,7 @@ out=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 -t 64 203.0.113.1 2>/dev/nu
 t1=$(tx_pkts $BR.10)
 rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
 ttl=$(cap_ttl "ttl"); dt=$((t1 - t0))
-[ "$rx" -ge "$N" ] && [ "$dt" -le 2 ] && [ "$ttl" = 63 ] && ok=1 || ok=0
+[ "$rx" -ge "$N" ] && [ "$dt" -le "$MAXCPU" ] && [ "$ttl" = 63 ] && ok=1 || ok=0
 check "1. IPv4 HW offload, request arrives with ttl 63" "$ok" "rx=$rx/$N cpu_tx=$dt ttl=${ttl:-none seen}"
 
 # 2. IPv4 TTL=1 trapped to CPU -> Time Exceeded
@@ -184,7 +188,7 @@ out=$(ip netns exec l3c_cl ping -6 -c "$N" -i 0.05 -W 1 -t 64 2001:db8:113::1 2>
 t1=$(tx_pkts $BR.10)
 rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
 hl=$(cap_ttl "hlim"); dt=$((t1 - t0))
-[ "$rx" -ge "$N" ] && [ "$dt" -le 2 ] && [ "$hl" = 63 ] && ok=1 || ok=0
+[ "$rx" -ge "$N" ] && [ "$dt" -le "$MAXCPU" ] && [ "$hl" = 63 ] && ok=1 || ok=0
 check "3. IPv6 HW offload, request arrives with hop limit 63" "$ok" "rx=$rx/$N cpu_tx=$dt hlim=${hl:-none seen}"
 
 # 4. IPv6 Hop Limit=1 trapped to CPU -> Time Exceeded
@@ -225,16 +229,17 @@ bridge vlan del dev "$R1" vid 20 2>/dev/null || true
 # 6. LPM order: more specific /28 blackhole overrides /24, then deleting /28 restores /24
 ip route add blackhole 203.0.113.0/28
 sleep 2
+s0=$(ip netns exec l3c_cl cat "/sys/class/net/$P2/statistics/tx_packets")
 rx_bh=$(ip netns exec l3c_cl ping -c 5 -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
-rx_bh=${rx_bh:-0}
+rx_bh=${rx_bh:-0}; s0=$(($(ip netns exec l3c_cl cat "/sys/class/net/$P2/statistics/tx_packets") - s0))
 ip route del blackhole 203.0.113.0/28
 sleep 2
 t0=$(tx_pkts $BR.10)
 rx_ok=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
 t1=$(tx_pkts $BR.10)
 rx_ok=${rx_ok:-0}; dt=$((t1 - t0))
-[ "$rx_bh" -eq 0 ] && [ "$rx_ok" -ge "$N" ] && [ "$dt" -le 2 ] && ok=1 || ok=0
-check "6. LPM: /28 blackhole beats /24, delete restores HW /24" "$ok" "bh=$rx_bh/5 restored=$rx_ok/$N cpu_tx=$dt"
+[ "$rx_bh" -eq 0 ] && [ "$s0" -ge 5 ] && [ "$rx_ok" -ge "$N" ] && [ "$dt" -le "$MAXCPU" ] && ok=1 || ok=0
+check "6. LPM: /28 blackhole beats /24, delete restores HW /24" "$ok" "bh=$rx_bh/5 sent=$s0 restored=$rx_ok/$N cpu_tx=$dt"
 
 # 7. MAC change on egress VLAN upper: traffic still works and follows MAC change cleanly
 ip link set $BR.10 address 02:00:00:00:99:10
@@ -247,7 +252,7 @@ t0=$(tx_pkts $BR.10)
 rx_back=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
 t1=$(tx_pkts $BR.10)
 rx_back=${rx_back:-0}; dt=$((t1 - t0))
-[ "$rx_chg" -ge 10 ] && [ "$rx_back" -ge "$N" ] && [ "$dt" -le 2 ] && ok=1 || ok=0
+[ "$rx_chg" -ge 10 ] && [ "$rx_back" -ge "$N" ] && [ "$dt" -le "$MAXCPU" ] && ok=1 || ok=0
 check "7. Egress MAC change fallback + restore to HW offload" "$ok" "chg=$rx_chg/10 back=$rx_back/$N cpu_tx=$dt"
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"

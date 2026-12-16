@@ -163,6 +163,7 @@ ping -c 3 -W 1 198.51.100.2 >/dev/null
 ip netns exec nh_cl1 ping -c 3 -W 1 192.0.2.1 >/dev/null
 sleep 2
 
+ip route show 203.0.113.0/24 | grep -q "rt_offload\|rt_trap" || { echo "SKIP: the driver offloads no routes"; exit 0; }
 hw 203.0.113.0/24 && ok=1 || ok=0
 check "1a. standalone route X offloaded" "$ok" "$(ip route show 203.0.113.0/24)"
 

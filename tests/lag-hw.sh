@@ -236,16 +236,18 @@ done
 sleep 3
 if ping -c 3 -W 1 198.51.100.2 >/dev/null && pe ping -c 3 -W 1 -I 192.0.20.101 192.0.20.1 >/dev/null; then
 	echos() { cl awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else {for (i in k) if (k[i] == "InEchos") print $i}}' /proc/net/snmp; }
-	from_vlan() {	# <vid>: requests of 16 sources through both members to the gateway's address; sets GOT and CPU
-		local e0 c0 i pids=
+	from_vlan() {	# <vid>: requests of 16 sources through both members to the gateway's address; sets SENT, GOT and CPU
+		local e0 c0 s0 i pids=
 		ip -n lag_pe route replace 203.0.113.1/32 via 192.0.$1.1 dev lag_c$1
 		e0=$(echos); c0=$(cat "/sys/class/net/$R3.10/statistics/tx_packets")
+		s0=$(pe cat "/sys/class/net/lag_c$1/statistics/tx_packets")
 		for i in $(seq 1 $FLOWS); do
 			pe ping -c $PER -i 0.2 -W 1 -q -I "192.0.$1.$((100 + i))" 203.0.113.1 >/dev/null 2>&1 & pids="$pids $!"
 		done
 		for i in $pids; do wait "$i"; done
 		sleep 1
 		GOT=$(($(echos) - e0)); CPU=$(($(cat "/sys/class/net/$R3.10/statistics/tx_packets") - c0))
+		SENT=$(($(pe cat "/sys/class/net/lag_c$1/statistics/tx_packets") - s0))
 	}
 	ip route replace 203.0.113.0/24 via 198.51.100.2 dev "$R3.10"; sleep 3
 	from_vlan 20
@@ -253,8 +255,8 @@ if ping -c 3 -W 1 198.51.100.2 >/dev/null && pe ping -c 3 -W 1 -I 192.0.20.101 1
 	check "12. routed from VLAN 20 on the bond" $ok "gw=$GOT/$TOTAL cpu_tx=$CPU $(ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1)"
 	[ "$CPU" -gt 2 ] && echo "NOTE: 12. the CPU routes what comes in through the bond"
 	from_vlan 99
-	[ "$GOT" -eq 0 ] && ok=1 || ok=0
-	check "13. not routed from VLAN 99, which has no upper" $ok "gw=$GOT/$TOTAL (want 0)"
+	[ "$GOT" -eq 0 ] && [ "$SENT" -ge $TOTAL ] && ok=1 || ok=0
+	check "13. not routed from VLAN 99, which has no upper" $ok "gw=$GOT/$TOTAL sent=$SENT (want 0)"
 else
 	echo "SKIP: 12. and 13. tagged legs do not work (standalone ports that filter by VLAN drop tagged frames)"
 fi

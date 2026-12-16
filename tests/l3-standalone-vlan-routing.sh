@@ -60,6 +60,17 @@ check() {
 
 echos() { ip netns exec sv_gw awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else {for (i in k) if (k[i] == "InEchos") print $i}}' /proc/net/snmp; }
 
+state() { ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
+# The switch has to do the routing, or the test says nothing about it. A driver that offloads no routes leaves no
+# flag on them; any other flag than rt_offload means that it does offload routes, but not this one.
+need_offload() {
+	[ -n "${NOHW:-}" ] && return
+	for i in $(seq 1 10); do [ "$(state)" = rt_offload ] && return; sleep 1; done
+	[ -n "$(state)" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+	echo "FAIL: 0. the route is not offloaded: $(state)"
+	exit 1
+}
+
 cleanup() {
 	trap "" INT TERM
 	[ -n "${FWD4:-}" ] && sysctl -qw net.ipv4.ip_forward="$FWD4"
@@ -106,20 +117,19 @@ sleep 2
 ping -c 3 -W 1 198.51.100.2 >/dev/null || { echo "ABORT: the router does not reach the gateway on $P.10: standalone ports that filter by VLAN drop its tagged frames (dot1dTpPortInDiscards)"; exit 1; }
 ip netns exec sv_cl ping -c 3 -W 1 192.0.2.1 >/dev/null || { echo "ABORT: the client on $P.20 does not reach the router"; exit 1; }
 ip route add 203.0.113.0/24 via 198.51.100.2 dev "$R.10"
+need_offload
 sleep 3
 
 e0=$(echos); c0=$(cat "/sys/class/net/$R.10/statistics/tx_packets")
 ip netns exec sv_cl ping -c "$N" -i 0.05 -W 1 -q $DST >/dev/null 2>&1 || true
 sleep 1
 GOT=$(($(echos) - e0)); CPU=$(($(cat "/sys/class/net/$R.10/statistics/tx_packets") - c0))
-STATE=$(ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1)
+STATE=$(state)
 [ "$GOT" -ge "$N" ] && ok=1 || ok=0
 check "1. $R.20 -> $R.10, received tagged in VLAN 10" "$ok" "gw=$GOT/$N cpu_tx=$CPU route=${STATE:-none}"
-if [ "$STATE" = rt_offload ]; then
-	[ "$CPU" -le 2 ] && ok=1 || ok=0
+if [ -z "${NOHW:-}" ]; then
+	[ "$STATE" = rt_offload ] && [ "$CPU" -le 2 ] && ok=1 || ok=0
 	check "2. offloaded route routes in hardware" "$ok" "cpu_tx=$CPU"
-else
-	echo "NOTE: route not offloaded (${STATE:-no flag}): case 1 tested the CPU path"
 fi
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"

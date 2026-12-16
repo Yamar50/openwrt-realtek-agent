@@ -64,6 +64,7 @@ check() {
 
 # Echo requests only: the kernel also checks now and then that the gateway is still there, which is one more frame
 echos() { ip netns exec iso_gw1 awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else {for (i in k) if (k[i] == "InEchos") print $i}}' /proc/net/snmp; }
+state() { ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
 tx_pkt() { cat "/sys/class/net/$1/statistics/tx_packets"; }
 iso_drops() {
 	[ -r "$DROPS" ] || { echo 0; return; }
@@ -137,7 +138,8 @@ ip netns exec iso_cl2 ping -c 3 -W 1 192.0.3.1 >/dev/null || echo "WARN: client 
 ip netns exec iso_gw1 sh -c "echo 1 > /proc/sys/net/ipv4/icmp_echo_ignore_all"
 sleep 2
 
-ip route show 203.0.113.0/24 | grep -q "rt_offload" && ok=1 || ok=0
+[ -n "$(state)" ] || [ -n "${NOHW:-}" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+{ [ "$(state)" = rt_offload ] || [ -n "${NOHW:-}" ]; } && ok=1 || ok=0
 check "0. route 203.0.113.0/24 via $R1.10 is rt_offload" "$ok" "$(ip route show 203.0.113.0/24)"
 
 # 1. Standalone R2 -> standalone R1.10
@@ -170,7 +172,7 @@ g0=$(echos); c0=$(tx_pkt "$R1.10")
 ip netns exec iso_cl1 ping -c "$N" -i 0.05 -W 1 -q 203.0.113.1 >/dev/null 2>&1 || true
 sleep 1
 g1=$(echos); c1=$(tx_pkt "$R1.10"); dr=$(iso_drops)
-[ "$((g1 - g0))" -ge "$N" ] && [ "$((c1 - c0))" -le 2 ] && [ "${dr:-0}" -eq 0 ] && ok=1 || ok=0
+[ "$((g1 - g0))" -ge "$N" ] && { [ -n "${NOHW:-}" ] || [ "$((c1 - c0))" -le 2 ]; } && [ "${dr:-0}" -eq 0 ] && ok=1 || ok=0
 check "3. same-port $R1.20 -> $R1.10 stays in hardware" "$ok" "gw=$((g1 - g0))/$N cpu_tx=$((c1 - c0)) iso_drop=$dr"
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"

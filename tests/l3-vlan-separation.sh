@@ -19,6 +19,7 @@
 #
 # Usage: bash l3-vlan-separation.sh <r1> <p1> <r2> <p2>
 #   DUMP=1: print the driver's route rows after every case (rtl_otto debugfs)
+#   NOHW=1: accept forwarding by the CPU (reference run on veth pairs)
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -57,14 +58,15 @@ check() {	# <name> <want: all|hw|none>; the echo requests the gateway received d
 	local name=$1 want=$2 ok=0
 	case $want in
 	all) [ "$GOT" -ge "$N" ] && ok=1 ;;
-	# routed, and by the switch where the route is offloaded: a VLAN missing in the hardware falls back to the CPU
-	hw) [ "$GOT" -ge "$N" ] && { [ "$(state)" != rt_offload ] || [ "$CPU" -le 2 ]; } && ok=1 ;;
+	# routed, and by the switch: a VLAN missing in the hardware falls back to the CPU
+	hw) [ "$GOT" -ge "$N" ] && { [ -n "${NOHW:-}" ] || { [ "$(state)" = rt_offload ] && [ "$CPU" -le 2 ]; }; } && ok=1 ;;
 	none) [ "$GOT" -eq 0 ] && ok=1 ;;
 	esac
+	[ "$SENT" -ge "$N" ] || ok=0	# nothing arrived because nothing was sent
 	if [ "$ok" = 1 ]; then
-		PASS=$((PASS + 1)); printf "PASS: %-62s %s\n" "$name" "gw=$GOT/$N cpu_tx=$CPU (want $want)"
+		PASS=$((PASS + 1)); printf "PASS: %-62s %s\n" "$name" "gw=$GOT/$N sent=$SENT cpu_tx=$CPU (want $want)"
 	else
-		FAIL=$((FAIL + 1)); printf "FAIL: %-62s %s\n" "$name" "gw=$GOT/$N cpu_tx=$CPU (want $want)"
+		FAIL=$((FAIL + 1)); printf "FAIL: %-62s %s\n" "$name" "gw=$GOT/$N sent=$SENT cpu_tx=$CPU (want $want)"
 	fi
 	if [ -n "${DUMP:-}" ]; then
 		grep -E '203\.0\.113' /sys/kernel/debug/realtek_otto_l3/routes 2>/dev/null | sed 's/^/   pie: /'
@@ -76,13 +78,24 @@ echos() { ip netns exec sep_gw awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else 
 state() { ip route show 203.0.113.0/24 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
 tx() { cat "/sys/class/net/$BR.10/statistics/tx_packets" 2>/dev/null || echo 0; }
 
-send() {	# <client device>: N echo requests through it, sets GOT and CPU (what the CPU sent towards the gateway)
-	local e0 e1 c0
-	e0=$(echos); c0=$(tx)
+left() { ip netns exec sep_cl cat "/sys/class/net/$1/statistics/tx_packets"; }	# <client device>: frames it sent
+send() {	# <client device>: N echo requests through it, sets SENT, GOT and CPU (what the CPU sent towards the gateway)
+	local e0 e1 c0 s0
+	e0=$(echos); c0=$(tx); s0=$(left "$1")
 	ip netns exec sep_cl ping -c "$N" -i 0.05 -W 1 -q -I "$1" $DST >/dev/null 2>&1 || true
 	sleep 1
 	e1=$(echos)
-	GOT=$((e1 - e0)); CPU=$(($(tx) - c0))
+	GOT=$((e1 - e0)); CPU=$(($(tx) - c0)); SENT=$(($(left "$1") - s0))
+}
+
+# The switch has to do the routing, or the test says nothing about it. A driver that offloads no routes leaves no
+# flag on them; any other flag than rt_offload means that it does offload routes, but not this one.
+need_offload() {
+	[ -n "${NOHW:-}" ] && return
+	for i in $(seq 1 10); do [ "$(state)" = rt_offload ] && return; sleep 1; done
+	[ -n "$(state)" ] || { echo "SKIP: the driver offloads no routes (NOHW=1 tests the forwarding by the CPU)"; exit 0; }
+	echo "FAIL: 0. the route is not offloaded: $(state)"
+	exit 1
 }
 
 route() { ip route replace 203.0.113.0/24 via 198.51.100.2 dev $BR.10; }
@@ -162,8 +175,7 @@ sleep 3
 ping -c 2 -W 1 198.51.100.2 >/dev/null || { echo "ABORT: the router does not reach the gateway on $P1"; exit 1; }
 ip netns exec sep_cl ping -c 2 -W 1 -I "$P2" 192.0.20.1 >/dev/null || { echo "ABORT: the client on $P2 does not reach $BR.20"; exit 1; }
 route; sleep 3
-ip route show 203.0.113.0/24 | grep -q rt_offload ||
-	echo "NOTE: the route is not offloaded: what follows tests the CPU path, not the switch"
+need_offload
 
 via 192.0.20.1 "$P2"; send "$P2"
 check "1. VLAN 20, $BR.20 up, untagged on the port" hw
