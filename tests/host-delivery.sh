@@ -71,6 +71,7 @@ cleanup() {
 		[ -d "/sys/class/net/$H" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$H" address "$OLD" 2>/dev/null || true
 	ip link set "$S" down; ip link set "$S" address "$OLDS" 2>/dev/null || true; ip link set "$S" up
 	ip link set "$S" promisc off 2>/dev/null || true; ip link set "$S" allmulticast off 2>/dev/null || true

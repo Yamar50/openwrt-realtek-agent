@@ -56,6 +56,7 @@ cleanup() {
 		[ -d "/sys/class/net/$H1" ] && [ -d "/sys/class/net/$H2" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$H1" address "$OLD1" 2>/dev/null || true
 	ip link set "$H2" address "$OLD2" 2>/dev/null || true
 	for p in "$S1" "$S2"; do ip link set "$p" nomaster 2>/dev/null || true; done

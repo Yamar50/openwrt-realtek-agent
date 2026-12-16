@@ -53,6 +53,8 @@ without arguments a script prints its usage.
 | `l3-ipv6-src-route.sh` | 0 | A route next to a source-specific one is let go once deleted: its network device can be removed |
 | `l3-write-failure.sh` | 2 | Routes recover from a table write that fails, and no old gateway comes back. Needs a test kernel with `l3-write-failure.diff`, skipped without |
 | `tc-vs-l3.sh` | 2 | tc flower against routes: drop and trap win whichever came first, counters start at 0, `pref` order, full tables |
+| `tc-flower.sh` | 2 | Every key of a tc flower rule matches what it says and nothing else; pass, trap, mirror and the counter |
+| `tc-rate.sh` | 2 | Police on a port, for one address and for broadcasts, and a root tbf: the rate, and that others are not limited |
 | `lag-hw.sh` | 3 | Bond of the first two loops: both members used, hash policies, failover, joining and leaving, routing |
 | `qos-ets-qtbf.sh` | `<h1> <swp1> <swp2> <h2>` | Root ETS (strict and weighted), TBF per queue, refused set-ups stay in software |
 

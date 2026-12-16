@@ -56,6 +56,7 @@ cleanup() {
 		[ -d "/sys/class/net/$H1" ] && [ -d "/sys/class/net/$H2" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$H1" address "$OLD1" 2>/dev/null || true
 	ip link set "$H2" address "$OLD2" 2>/dev/null || true
 	[ -n "${CLSACT:-}" ] && tc qdisc del dev "$S1" clsact 2>/dev/null
@@ -184,7 +185,7 @@ host() {	# <number> <port>
 	ip -n "bb_h$1" addr add "192.0.2.$1/24" dev "$2"; ip -n "bb_h$1" -6 addr add "2001:db8:1::$1/64" dev "$2" nodad
 }
 host 1 "$H1"; host 2 "$H2"
-for i in $(seq 1 15); do
+for i in $(seq 1 30); do
 	[ "$(cat "/sys/class/net/$S1/carrier" 2>/dev/null)$(cat "/sys/class/net/$S2/carrier" 2>/dev/null)" = 11 ] && break
 	sleep 1
 done

@@ -63,6 +63,7 @@ cleanup() {
 		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	ip link set "$P4" address "$P4MAC" 2>/dev/null || true
 	for b in br_u1 br_u2; do ip link del "$b" 2>/dev/null || true; done

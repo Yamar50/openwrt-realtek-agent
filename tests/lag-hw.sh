@@ -79,6 +79,7 @@ cleanup() {
 		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && [ -d "/sys/class/net/$P3" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link del "$R3.10" 2>/dev/null || true
 	ip link del lag_sw.20 2>/dev/null || true
 	ip link del lag_sw 2>/dev/null || true

@@ -67,6 +67,7 @@ cleanup() {
 		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$P1" address "$P1MAC" 2>/dev/null
 	ip link set "$P2" address "$P2MAC" 2>/dev/null
 	for p in "$R1" "$R2"; do bridge link set dev "$p" isolated off 2>/dev/null; ip link set "$p" nomaster 2>/dev/null; done

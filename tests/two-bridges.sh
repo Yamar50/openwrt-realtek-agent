@@ -63,6 +63,7 @@ cleanup() {
 		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && [ -d "/sys/class/net/$P3" ] && break
 		sleep 1
 	done
+	sleep 1	# sysfs shows them a moment before ip finds them
 	ip link set "$P1" address "$OLD1" 2>/dev/null || true
 	ip link set "$P2" address "$OLD2" 2>/dev/null || true
 	ip link set "$P3" address "$OLD3" 2>/dev/null || true

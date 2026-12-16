@@ -11,6 +11,8 @@
 #
 #   1  control: with a large send buffer every frame is sent
 #   2  with ping's own buffer, which takes hardly more than a frame, as well
+#   3  a namespace goes away soon after something in it has sent: a frame that is held keeps its socket, and that the
+#      namespace with the port in it
 #
 # Other traffic to the CPU hides the fault: unplug what talks to the switch, or run it several times.
 # Usage: bash eth-tx-reclaim.sh <r1> <p1>
@@ -35,6 +37,7 @@ cleanup() {
 	trap "" INT TERM
 	ip netns del txr 2>/dev/null
 	for _ in 1 2 3 4 5 6 7 8 9 10; do [ -d "/sys/class/net/$P1" ] && break; sleep 1; done	# it comes back from the namespace
+	sleep 1
 	ip link set "$R1" nomaster 2>/dev/null
 	ip link del $BR 2>/dev/null
 }
@@ -75,6 +78,15 @@ ip link set $BR down; sleep 2
 
 run "1. nobody answers, large send buffer (control)" -S 200000
 run "2. nobody answers, the send buffer of ping"
+
+ip netns exec txr ping -c 5 -i 0.05 -W 1 -q 192.0.2.2 >/dev/null 2>&1
+ip netns del txr; t=0
+while [ ! -d "/sys/class/net/$P1" ] && [ $t -lt 30 ]; do sleep 1; t=$((t + 1)); done
+if [ $t -le 3 ]; then
+	PASS=$((PASS + 1)); printf "PASS: %-52s after %s s\n" "3. the port comes back from a deleted namespace" $t
+else
+	FAIL=$((FAIL + 1)); printf "FAIL: %-52s after %s s\n" "3. the port comes back from a deleted namespace" "$([ $t -ge 30 ] && echo "more than ")$t"
+fi
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
