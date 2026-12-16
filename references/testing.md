@@ -132,6 +132,7 @@ The test on these CPUs:
   behaviour that already works, break it on purpose and look at the verdict.
 - **Error paths need a switch that makes them happen**, e.g. a module parameter that lets the next n table writes fail
   (`tests/l3-write-failure.diff`). Let the test check that the fault really occurred.
+- **Judge by what arrives, not by a flag.** A route may be back in hardware for a good reason.
 - "Nothing arrives" needs a control in which everything arrives; "it arrives" proves nothing where the switch floods.
 - What has to stay has to be looked at in between: an entry another step deleted has not aged.
 - Wait for the state a step needs (carrier, no tentative address, an FDB entry) instead of a fixed `sleep`. Leave room for
@@ -193,5 +194,6 @@ tests of that area are enough, no kernel selftests.
 
 - `/sys/class/net/<port>/statistics`, `ip -s link` and `ethtool -S --groups eth-mac` come from the hardware MIB. The
   `tx_packets` at the top of plain `ethtool -S` are the CPU's and stay 0 for bridged traffic.
+  `ping` counts frames as transmitted that never left; compare with the counters of the port.
 - Calibrate a drop reason (debugfs `realtek_otto_stats/drop_counters`, cleared by reading) with a drop you cause. A
   broadcast that isolation keeps from one port is not counted; use a unicast to a learnt address.

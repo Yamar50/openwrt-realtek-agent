@@ -49,6 +49,7 @@ done
 if nft list ruleset 2>/dev/null | grep -q "hook forward"; then
 	echo "ABORT: a firewall forward hook is active (OpenWrt: /etc/init.d/firewall stop)"; exit 1
 fi
+command -v diff >/dev/null 2>&1 || { echo "ABORT: missing diff (package diffutils)"; exit 1; }
 mkdir -p "$OUT" || exit 1
 [ -z "$BASE" ] || [ "$(cd "$BASE" 2>/dev/null && pwd)" != "$(cd "$OUT" && pwd)" ] || { echo "ABORT: -b and -o are the same directory"; exit 1; }
 [ -z "$BASE" ] || [ -d "$BASE" ] || { echo "ABORT: no directory $BASE"; exit 1; }
@@ -68,6 +69,7 @@ list() {
 	echo "l3-standalone-vlan-routing 1 $R1 $P1"
 	echo "bridge-leave-vlan-crash 1 $R1"
 	echo "l3-ipv6-src-route 0"
+	echo "eth-tx-reclaim 1 $R1 $P1"
 	echo "fdb-cross-db-vlan 1 $R1 $P1"
 	echo "bridge-basics 2 $R1 $P1 $R2 $P2"
 	echo "bridge-multicast 2 $R1 $P1 $R2 $P2"

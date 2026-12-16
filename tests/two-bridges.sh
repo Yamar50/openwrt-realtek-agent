@@ -59,7 +59,10 @@ cleanup() {
 	trap "" INT TERM
 	for i in $TDS; do kill "$i" 2>/dev/null; done
 	for n in tb_1 tb_2 tb_3; do ip netns del $n 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && [ -d "/sys/class/net/$P3" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$OLD1" 2>/dev/null || true
 	ip link set "$P2" address "$OLD2" 2>/dev/null || true
 	ip link set "$P3" address "$OLD3" 2>/dev/null || true

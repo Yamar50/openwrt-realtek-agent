@@ -67,7 +67,10 @@ cleanup() {
 	for i in $TDS; do kill "$i" 2>/dev/null; done
 	[ -n "${BH:-}" ] && ip route del blackhole 192.0.2.2/32 2>/dev/null
 	ip netns del hd_h 2>/dev/null || true
-	sleep 1	# the port comes back from the namespace
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$H" ] && break
+		sleep 1
+	done
 	ip link set "$H" address "$OLD" 2>/dev/null || true
 	ip link set "$S" down; ip link set "$S" address "$OLDS" 2>/dev/null || true; ip link set "$S" up
 	ip link set "$S" promisc off 2>/dev/null || true; ip link set "$S" allmulticast off 2>/dev/null || true

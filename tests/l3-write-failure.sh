@@ -61,9 +61,12 @@ check() {	# <name> <ok> [<detail>]
 cleanup() {
 	trap "" INT TERM
 	echo 0 >"$PF"
-	for r in 113 114 115; do ip route del 203.0.$r.0/24 2>/dev/null; done
+	for r in 113 114 115 116; do ip route del 203.0.$r.0/24 2>/dev/null; done
 	for ns in wf_gw wf_cl; do ip netns del $ns 2>/dev/null; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null
 	ip link set "$P2" address "$P2MAC" 2>/dev/null
 	for p in "$R1" "$R2"; do bridge link set dev "$p" isolated off 2>/dev/null; ip link set "$p" nomaster 2>/dev/null; done
@@ -84,11 +87,12 @@ later() {	# failures more than 3 s after the mark: attempts to write again, not 
 }
 
 echos() { ip netns exec wf_gw awk '/^Icmp:/{if (!h) {split($0, k); h = 1} else {for (i in k) if (k[i] == "InEchos") print $i}}' /proc/net/snmp; }
-tx() { cat "/sys/class/net/$BR.10/statistics/tx_packets"; }
+GWDEV=$BR.10	# the device the gateway is behind
+tx() { cat "/sys/class/net/$GWDEV/statistics/tx_packets"; }
 send() {	# [<destination>]: N echo requests, sets GOT (at the gateway) and CPU (what the CPU sent there)
 	local e0 c0
 	e0=$(echos); c0=$(tx)
-	ip netns exec wf_cl ping -c $N -i 0.05 -W 1 -q "${1:-203.0.113.1}" >/dev/null 2>&1
+	ip netns exec wf_cl ping -S 200000 -c $N -i 0.05 -W 1 -q "${1:-203.0.113.1}" >/dev/null 2>&1
 	sleep 0.5
 	GOT=$(($(echos) - e0)); CPU=$(($(tx) - c0))
 }
@@ -124,7 +128,7 @@ ip link set "$P1" netns wf_gw; ip link set "$P2" netns wf_cl
 ip -n wf_gw link set "$P1" address 02:00:00:00:00:06 up; ip -n wf_cl link set "$P2" address 02:00:00:00:00:07 up
 ip -n wf_gw link set lo up
 ip -n wf_gw addr add $GW/24 dev "$P1"; ip -n wf_gw route add default via 198.51.100.1
-for r in 113 114 115; do ip -n wf_gw addr add 203.0.$r.1/32 dev lo; done
+for r in 113 114 115 116; do ip -n wf_gw addr add 203.0.$r.1/32 dev lo; done
 ip -n wf_cl addr add 192.0.2.2/24 dev "$P2"; ip -n wf_cl route add default via 192.0.2.1
 sleep 5
 ping -c 3 -W 1 $GW >/dev/null || { echo "ABORT: the router does not reach the gateway"; exit 1; }
@@ -218,6 +222,37 @@ wait_hw 40 203.0.114.1 && ok=1 || ok=0
 check "7b. the other route still works" $ok "after $T s gw=$GOT/$N cpu=$CPU"
 wait_hw 40 203.0.115.1 && ok=1 || ok=0
 check "7c. and so does a new one" $ok "after $T s gw=$GOT/$N cpu=$CPU"
+
+# 8: gateway and client are in a bridge without VLAN filtering, in two subnets. The bridge turns VLAN filtering on and its
+# frames move to another VID, but the trap that should replace the route meanwhile is not written. The kernel confirms the
+# gateway after that, which must not place the route in the old VID again. The gateway does not answer: its replies would
+# leave through the same bridge and count as requests that the CPU routed
+for r in 113 114 115; do ip route del "203.0.$r.0/24" 2>/dev/null; done
+for p in "$R1" "$R2"; do ip link set "$p" nomaster; done
+ip link del $BR; sleep 1
+ip link add $BR address "$(cat "/sys/class/net/$R1/address")" type bridge vlan_filtering 0
+for p in "$R1" "$R2"; do ip link set "$p" master $BR; done
+ip link set $BR up; ip addr add 198.51.100.1/24 dev $BR; ip addr add 192.0.2.1/24 dev $BR
+ip netns exec wf_gw sysctl -qw net.ipv4.icmp_echo_ignore_all=1
+GWDEV=$BR
+ip -n wf_gw neigh flush dev "$P1"; ip -n wf_cl neigh flush dev "$P2"; sleep 3
+ping -c 2 -W 1 $GW >/dev/null
+ip route add 203.0.116.0/24 via $GW dev $BR
+if wait_hw 40 203.0.116.1; then
+	mark 8; echo 1000 >"$PF"
+	ip link set $BR type bridge vlan_filtering 1; sleep 1
+	echo 0 >"$PF"; f=$(since | grep -c "not trapped"); sleep 7
+	m=$(ip netns exec wf_gw cat "/sys/class/net/$P1/address")
+	ip neigh replace $GW lladdr "$m" dev $BR nud stale; ping -c 2 -W 1 $GW >/dev/null; sleep 1
+	send 203.0.116.1
+	[ "$f" -ge 1 ] && [ "$GOT" -ge $N ] && ok=1 || ok=0
+	check "8a. a route does not go back to the VID its bridge left" $ok "gw=$GOT/$N cpu=$CPU route=$(state 116) failed traps=$f"
+	ip link set $BR type bridge vlan_filtering 0
+	wait_hw 40 203.0.116.1 && ok=1 || ok=0
+	check "8b. and is routed by the switch once the bridge is back" $ok "after $T s gw=$GOT/$N cpu=$CPU"
+else
+	echo "SKIP: 8. the switch does not route through a bridge without VLAN filtering (gw=$GOT/$N cpu=$CPU)"
+fi
 
 if dmesg | grep -q "no prefix route will be placed again"; then
 	echo "NOTE: the driver no longer trusts its route rows: reboot before any other test of routing"

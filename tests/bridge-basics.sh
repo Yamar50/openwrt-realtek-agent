@@ -52,7 +52,10 @@ cleanup() {
 	trap "" INT TERM
 	for i in $TDS; do kill "$i" 2>/dev/null; done
 	for ns in bb_h1 bb_h2; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$H1" ] && [ -d "/sys/class/net/$H2" ] && break
+		sleep 1
+	done
 	ip link set "$H1" address "$OLD1" 2>/dev/null || true
 	ip link set "$H2" address "$OLD2" 2>/dev/null || true
 	[ -n "${CLSACT:-}" ] && tc qdisc del dev "$S1" clsact 2>/dev/null
@@ -188,8 +191,8 @@ done
 [ "$(cat "/sys/class/net/$S1/carrier")$(cat "/sys/class/net/$S2/carrier")" = 11 ] || { echo "ABORT: no link on $S1 or $S2"; exit 1; }
 for n in 1 2; do
 	[ $n = 1 ] && d=$H1 || d=$H2
-	# only the frames sent by send(): addresses 02:0a:...
-	ip netns exec bb_h$n tcpdump -l -n -e -i "$d" -Q in "ether[6:2] = 0x020a" >"$T/h$n" 2>/dev/null & TDS="$TDS $!"
+	# only the frames sent by send(): addresses 02:0a:..., or for that of the bridge their type
+	ip netns exec bb_h$n tcpdump -l -n -e -i "$d" -Q in "ether[6:2] = 0x020a or ether proto 0x88b5" >"$T/h$n" 2>/dev/null & TDS="$TDS $!"
 done
 sleep 2
 
@@ -232,6 +235,11 @@ else
 	new b; blk "entry of another VLAN" 1 "$ok1" "$b" "81:00 00:64"
 	new a; new b; blk "another address" 1 "$a" "$b"
 	new a; fwd "towards the locked port" 2 "$a" "$ok1"
+	# The switch knows these addresses, so it could forward the frames without asking the bridge
+	new a; new c; send 2 "$a" "$ok1"; send 2 "$c" "$ok1"; soon entry "$S2" "$a" 1; soon entry "$S2" "$c" 1
+	blk "an address of the other port" 1 "$a" "$c"
+	is "which stays there" "$(t entry "$S2" "$a" 1)"
+	blk "the address of the bridge" 1 "$(cat "/sys/class/net/$BR/address")" "$c"
 	bridge link set dev "$S1" locked off
 	new a; new b; fwd "unlocked" 1 "$a" "$b"
 fi

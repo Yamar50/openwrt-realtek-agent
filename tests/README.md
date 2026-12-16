@@ -49,6 +49,7 @@ without arguments a script prints its usage.
 | `l3-gateway-gone.sh` | 2 | A route that waits for the switch to learn its gateway goes to hardware by itself, and lets go of the address when the neighbour goes |
 | `l3-gateway-move.sh` | 3 | A gateway moves between an ordinary and an isolated port without any event |
 | `nexthop-conflicts.sh` | 2 | One gateway `(MAC, VID)` wanted twice: two standalone routes, a static bridge entry, a bridge route, in both orders |
+| `eth-tx-reclaim.sh` | 1 | The ethernet driver frees sent frames also when nothing is received, or programs with a small send buffer stop |
 | `l3-ipv6-src-route.sh` | 0 | A route next to a source-specific one is let go once deleted: its network device can be removed |
 | `l3-write-failure.sh` | 2 | Routes recover from a table write that fails, and no old gateway comes back. Needs a test kernel with `l3-write-failure.diff`, skipped without |
 | `tc-vs-l3.sh` | 2 | tc flower against routes: drop and trap win whichever came first, counters start at 0, `pref` order, full tables |

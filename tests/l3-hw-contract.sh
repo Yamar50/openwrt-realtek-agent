@@ -80,7 +80,10 @@ cleanup() {
 	ip -4 route del 203.0.113.0/28 2>/dev/null || true
 	ip -6 route del 2001:db8:113::/64 2>/dev/null || true
 	for ns in l3c_gw l3c_cl; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null || true
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	ip link del $BR 2>/dev/null || true

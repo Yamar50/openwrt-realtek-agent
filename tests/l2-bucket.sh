@@ -19,12 +19,15 @@
 #   2  those the switch has learnt are on R2, and there are more of them than fit into the bucket
 #   3  all of them move to R1: their frames follow
 #   4  a static entry for one more address of the bucket works next to the full bucket
-#   5  after a flush the switch holds none of them
+#   5  a port in no bridge gets the frames for more addresses of its own (macvlans) than there is room for, the CAM being full
+#   6  such a port comes up, and gets its frames, when there is no room for its own address
+#   7  once the addresses are gone, it treats unknown addresses as before
+#   8  after a flush the switch holds none of them
 #
 # Usage: bash l2-bucket.sh <r1> <p1> <r2> <p2>
-#   COUNT=<n>     addresses, up to 128 (default 80: bucket, a CAM of 64 and some more)
+#   COUNT=<n>     addresses, up to 110 (default 80: bucket, a CAM of 64 and some more)
 #   FAMILY=838x   or 839x, 930x, 931x, if /proc/cpuinfo does not tell
-#   NOHW=1        no switch underneath (reference run on veth pairs): 2 and 5 ask the bridge instead
+#   NOHW=1        no switch underneath (reference run on veth pairs): 2 and 8 ask the bridge instead
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -62,7 +65,7 @@ case $FAMILY in
 esac
 
 COUNT=${COUNT:-80}
-[ "$COUNT" -le 127 ] || { echo "ABORT: COUNT goes up to 127"; exit 2; }
+[ "$COUNT" -le 110 ] || { echo "ABORT: COUNT goes up to 110"; exit 2; }
 PASS=0
 FAIL=0
 BR=br_l2b
@@ -74,7 +77,10 @@ cleanup() {
 	trap "" INT TERM
 	[ -n "$TD" ] && kill "$TD" 2>/dev/null
 	for n in l2b_a l2b_b; do ip netns del $n 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$OLD1" 2>/dev/null || true
 	ip link set "$P2" address "$OLD2" 2>/dev/null || true
 	for p in "$R1" "$R2"; do ip link set "$p" nomaster 2>/dev/null || true; done
@@ -179,12 +185,53 @@ else
 	echo "SKIP: 4. a static entry for one more address: $(head -1 "$T/err")"
 fi
 
+# A port in no bridge has its addresses in the table as well, in another VID and so in another bucket. With the CAM still
+# full of the addresses on $R1, that bucket takes $WAYS. What finds no room has to reach the port some other way
+own() { mac $((COUNT + 1 + $1)); }	# <number>: an address nothing has used so far
+rx() { ip netns exec l2b_b cat "/sys/class/net/$1/statistics/rx_packets"; }	# <macvlan>
+heard() {	# <address>: frames to it that reach the CPU through P2. The counters of a port are those of the switch, and a
+	# promiscuous capture would make the driver trap everything
+	ip netns exec l2b_b tcpdump -p -l -n -e -i "$P2" -Q in "ether proto 0x88b5 and ether dst $1" >"$T/heard" 2>/dev/null & TD=$!
+	sleep 2; frame l2b_a "$P1" $A "$1"; sleep 1
+	kill "$TD" 2>/dev/null; wait "$TD" 2>/dev/null; TD=
+	grep -c "$1" "$T/heard"
+}
+stray() { [ "$(heard "$(own 16)")" -gt 0 ] && echo yes || echo no; }	# and those to an address the port does not have
+before=$(stray)
+for i in $(seq 0 $((WAYS + 1))); do
+	ip -n l2b_b link add mv$i link "$P2" address "$(own "$i")" type macvlan mode private && ip -n l2b_b link set mv$i up
+done
+sleep 2
+for i in $(seq 0 $((WAYS + 1))); do rx mv$i; done >"$T/rx0"
+for i in $(seq 0 $((WAYS + 1))); do frame l2b_a "$P1" $A "$(own "$i")"; done
+sleep 1
+for i in $(seq 0 $((WAYS + 1))); do rx mv$i; done >"$T/rx1"
+n=$(awk 'NR == FNR {a[FNR] = $1; next} $1 > a[FNR] {n++} END {print n + 0}' "$T/rx0" "$T/rx1")
+[ "$n" -eq $((WAYS + 2)) ] && ok=1 || ok=0
+check "5. more addresses of a standalone port than fit" $ok "got=$n/$((WAYS + 2))"
+
+ip -n l2b_b link set "$P2" down; ip -n l2b_b link set "$P2" address "$(own $((WAYS + 2)))"
+ip -n l2b_b link set "$P2" up 2>"$T/err" && up=yes || up="no ($(head -1 "$T/err"))"
+for i in $(seq 1 15); do [ "$(cat "/sys/class/net/$R2/carrier" 2>/dev/null)" = 1 ] && break; sleep 1; done
+sleep 2
+n=$(heard "$(own $((WAYS + 2)))")
+[ "$up" = yes ] && [ "$n" -ge 1 ] && ok=1 || ok=0
+check "6. a standalone port without room for its own address" $ok "up=$up got=$n/1"
+
+for i in $(seq 0 $((WAYS + 1))); do ip -n l2b_b link del mv$i 2>/dev/null; done
+ip -n l2b_b link set "$P2" down; ip -n l2b_b link set "$P2" address 02:00:00:00:99:0b; ip -n l2b_b link set "$P2" up
+for i in $(seq 1 15); do [ "$(cat "/sys/class/net/$R2/carrier" 2>/dev/null)" = 1 ] && break; sleep 1; done
+sleep 2
+after=$(stray)
+[ "$before" = "$after" ] && ok=1 || ok=0
+check "7. unknown addresses are treated as before" $ok "to the CPU: before=$before after=$after"
+
 # DSA flushes a port when it stops learning
 bridge link set dev "$R1" learning off; bridge link set dev "$R2" learning off; sleep 2
 [ -n "${NOHW:-}" ] && bridge fdb flush dev $BR 2>/dev/null
 h=$(($(held "$R1") + $(held "$R2")))
 [ "$h" -eq 0 ] && ok=1 || ok=0
-check "5. gone after a flush" $ok "left=$h"
+check "8. gone after a flush" $ok "left=$h"
 
 [ -s "$T/failed" ] && { echo "ABORT: $(wc -l <"$T/failed") frames were not sent, the result above does not count"; FAIL=$((FAIL + 1)); }
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"

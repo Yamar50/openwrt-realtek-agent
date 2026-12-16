@@ -10,6 +10,8 @@
 - The kernel reports some events twice: deleting a neighbour gives FAILED, then the removal.
 - `dsa_fdb_present_in_other_db()` compares only within one `db.type`. Where VIDs share L2 keys across `DSA_DB_PORT` and
   `DSA_DB_BRIDGE`, check both before you remove a CPU port entry.
+- **Look up what the core does when your callback fails.** With unicast filtering DSA does not bring a port up whose
+  address `port_fdb_add()` refuses. Accept it if the port can trap unknown addresses instead (`l2-bucket.sh` 5 to 7).
 - `port_bridge_join()`: `-EOPNOTSUPP` leaves the bridge in software, any other error fails the enslavement.
 - Entries of a bridge database without a VID (the bridge's address, host and MDB entries) are not replayed when
   `vlan_filtering` changes. A driver that keeps them in a VID of its own keeps that VID as long as the bridge exists.
@@ -39,10 +41,9 @@
   `mod_delayed_work(.., 0)`, so that a real change runs at once; the work itself uses `queue_delayed_work()`, which
   leaves a pending run alone. A growing delay grows with every event that fails, too.
 - **List everybody who writes from what the driver remembers**: works, moves, flag reports. The kernel may have moved
-  on. Twice a route went back to a gateway the kernel had dropped: after its trap failed, the retry and the fast age
-  work wrote the old state again; and while it waited for the switch to learn the address, nothing ended the wait. The
-  handler of the event that makes the state wrong has to end the wait before any early return, or the work looks the
-  neighbour up again. Tests: `l3-write-failure.sh`, `l3-gateway-gone.sh`.
+  on. The handler of the event that makes it wrong ends the wait before any early return, or the work looks the
+  neighbour up again (`l3-write-failure.sh`, `l3-gateway-gone.sh`).
+- **Mark the old state as gone before the write that may fail**, or the next event places it again.
 
 ## References
 
@@ -79,6 +80,7 @@
 - `regmap_set_bits()`/`regmap_clear_bits()` instead of `regmap_update_bits()` with the same mask; the driver's enums
   (`enum otto_l2_action`) instead of local defines; no defines left that nobody uses.
 - Guard switchdev callbacks with their change mask (`flags.mask` in `port_bridge_flags()`).
+- A list walk does not start over after every change (O(n^2)): collect with a reference, then change.
 - `dsa_is_user_port(ds, p)` dereferences `dsa_to_port()` without a NULL check: for an unchecked `p` use
   `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)`.
 - Initialise table entry structs (`= {}`) before a lookup. Not every reader fills every field, and OpenWrt builds with

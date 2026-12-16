@@ -80,7 +80,10 @@ cleanup() {
 	ip route del 203.0.113.0/24 2>/dev/null || true
 	ip -6 route del 2001:db8:113::/64 2>/dev/null || true
 	for ns in tcl_gw tcl_cl; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null || true
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	for p in "$R1" "$R2"; do ip link set "$p" nomaster 2>/dev/null || true; done
@@ -102,7 +105,8 @@ send() {	# <address> [count]: sets SENT, GOT (arrived at the gateway) and CPU (f
 	local e0 c0 s0 n=${2:-$N} fam=
 	case $1 in *:*) fam=-6 ;; esac
 	e0=$(echos); c0=$(tx); s0=$(left)
-	ip netns exec tcl_cl ping $fam -c "$n" -i 0.05 -W 1 -q "$1" >/dev/null 2>&1 || true
+	# -S: with its own small buffer ping stops when the driver does not free what it has sent (eth-tx-reclaim.sh)
+	ip netns exec tcl_cl ping $fam -S 200000 -c "$n" -i 0.05 -W 1 -q "$1" >/dev/null 2>&1 || true
 	sleep 1
 	GOT=$(($(echos) - e0)); CPU=$(($(tx) - c0)); SENT=$(($(left) - s0))
 	# a drop that is only a client that did not send would pass as one

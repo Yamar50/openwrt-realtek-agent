@@ -75,7 +75,10 @@ cleanup() {
 	ip route del 203.0.113.0/24 2>/dev/null || true
 	ip -n lag_pe link del bond_pe 2>/dev/null || true
 	for ns in lag_pe lag_cl; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && [ -d "/sys/class/net/$P3" ] && break
+		sleep 1
+	done
 	ip link del "$R3.10" 2>/dev/null || true
 	ip link del lag_sw.20 2>/dev/null || true
 	ip link del lag_sw 2>/dev/null || true

@@ -102,7 +102,10 @@ cleanup() {
 	[ -n "${FWD4:-}" ] && sysctl -qw net.ipv4.ip_forward="$FWD4"
 	ip route del 203.0.113.0/24 2>/dev/null || true
 	for ns in mv_host mv_gw; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && [ -d "/sys/class/net/$P3" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null || true
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	ip link set "$P3" address "$P3MAC" 2>/dev/null || true

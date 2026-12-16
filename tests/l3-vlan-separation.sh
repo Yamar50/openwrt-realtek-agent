@@ -82,7 +82,8 @@ left() { ip netns exec sep_cl cat "/sys/class/net/$1/statistics/tx_packets"; }	#
 send() {	# <client device>: N echo requests through it, sets SENT, GOT and CPU (what the CPU sent towards the gateway)
 	local e0 e1 c0 s0
 	e0=$(echos); c0=$(tx); s0=$(left "$1")
-	ip netns exec sep_cl ping -c "$N" -i 0.05 -W 1 -q -I "$1" $DST >/dev/null 2>&1 || true
+	# -S: with its own small buffer ping stops when the driver does not free what it has sent (eth-tx-reclaim.sh)
+	ip netns exec sep_cl ping -S 200000 -c "$N" -i 0.05 -W 1 -q -I "$1" $DST >/dev/null 2>&1 || true
 	sleep 1
 	e1=$(echos)
 	GOT=$((e1 - e0)); CPU=$(($(tx) - c0)); SENT=$(($(left "$1") - s0))
@@ -109,7 +110,10 @@ cleanup() {
 	[ -n "${FWD4:-}" ] && sysctl -qw net.ipv4.ip_forward="$FWD4"
 	ip route del 203.0.113.0/24 2>/dev/null || true
 	for ns in sep_gw sep_cl; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null || true
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	ip link del $BR 2>/dev/null || true
@@ -173,6 +177,8 @@ for i in $(seq 1 15); do
 done
 sleep 3
 ping -c 2 -W 1 198.51.100.2 >/dev/null || { echo "ABORT: the router does not reach the gateway on $P1"; exit 1; }
+# Requests are counted where they arrive. Replies would only make the CPU send: in case 8 it has no route to the client
+ip netns exec sep_gw sysctl -qw net.ipv4.icmp_echo_ignore_all=1
 ip netns exec sep_cl ping -c 2 -W 1 -I "$P2" 192.0.20.1 >/dev/null || { echo "ABORT: the client on $P2 does not reach $BR.20"; exit 1; }
 route; sleep 3
 need_offload

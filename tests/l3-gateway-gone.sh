@@ -62,7 +62,10 @@ cleanup() {
 	trap "" INT TERM
 	ip route del 203.0.113.0/24 2>/dev/null
 	for ns in gone_gw gone_cl; do ip netns del $ns 2>/dev/null; done
-	sleep 1	# the ports come back from the namespaces
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P1" address "$P1MAC" 2>/dev/null
 	ip link set "$P2" address "$P2MAC" 2>/dev/null
 	for p in "$R1" "$R2"; do ip link set "$p" nomaster 2>/dev/null; done

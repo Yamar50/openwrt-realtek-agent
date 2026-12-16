@@ -24,8 +24,8 @@ Aims: hardening and refactoring before new features, one solution for all SoC fa
    guide if you have it; several "bugs" were documented behaviour.
 2. **Check what others did and where the maintainers are heading.** Before you add to a central structure or bring back
    something a maintainer removed, read their open PRs: the place may be on its way out.
-3. **Run the kernel selftest of the area on plain main first.** If there is none, write a test and add it to `tests/`. A
-   probe that found a bug or proves a fix is what the next contributor needs.
+3. **Run the test of the area on plain main first.** If there is none, write one and add it to `tests/`. A probe that found
+   a bug or proves a fix is what the next contributor needs.
 
 ## 2. Code
 
@@ -39,27 +39,29 @@ Aims: hardening and refactoring before new features, one solution for all SoC fa
 - **Walk through orders and error paths:** delete after move, failed replace, full tables, insertion order, and the
   write that fails: who writes again, and who else writes from the state you restored (`driver-notes.md`)?
 - **Robustness before speed.** Show numbers when a hot path changes.
+- **Style checkpatch misses:** local variables longest first, one line per type (`scripts/decl-order.py`); register
+  fields indented two spaces more than their register.
 
 ## 3. Commits
 
 - Big change: preparatory commits without behaviour change first. Every commit builds, passes checkpatch and is right
   on its own; no fix of a fix.
+- **Split commits above about 200 lines:** new argument, then the code that has to cope, then the feature.
 - **Text: what and why in two to four sentences, then how it was tested** (which tests, before and after, which SoC) and
   what was not. The reviewer has no device. Reasons belong here, not into code comments.
 - Lines, trailers included, at most 100 characters, URLs excepted (OpenWrt's CI checks more than checkpatch).
   `Assisted-by: agent:model` for the AI part; the human has read the change and signs off.
 - After the last review round check every statement (function names, bits, "X does Y", numbers) against code and log.
+  Measure again after you rewrote the code behind a number.
 
 ## 4. Testing
 
 - **A red test is not a red driver, and a green one is no proof until it was red.** Run a new test on the code without
   the fix first. Do not call a red case a limit of the chip before you have read what the chip can do.
-- Kernel selftests run on the switch with two or three cable loops: once per release state, on main and on the PR, only
-  those the PR text cites. For everything in between use `tests/run-all.sh`, for one PR of a stack only the tests of its
-  area (`-t`).
+- **Use our own tests:** `tests/run-all.sh`, for one PR only those of its area (`-t`). The kernel selftests are slow:
+  only when a reviewer asks, or for an area ours do not cover yet.
 - Run a test that proves a fix first after a cold boot: earlier tests leave tables filled that the driver never writes.
-- The hardening kernel (lockdep and others) is slow: only when something points at it, such as new locking, works, timers
-  or notifiers, DMA, references that are held, or a hang nobody can explain.
+- The hardening kernel (lockdep and others) is slow: only when something points at it (`testing.md`).
 - Throughput differs by 5-8 % between boots: compare in one boot, with a runtime switch.
 
 ## 5. Working with agents

@@ -59,7 +59,10 @@ check() {
 cleanup() {
 	trap "" INT TERM
 	for ns in bu_n1 bu_n2; do ip netns del "$ns" 2>/dev/null || true; done
-	sleep 1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
+		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
+		sleep 1
+	done
 	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
 	ip link set "$P4" address "$P4MAC" 2>/dev/null || true
 	for b in br_u1 br_u2; do ip link del "$b" 2>/dev/null || true; done

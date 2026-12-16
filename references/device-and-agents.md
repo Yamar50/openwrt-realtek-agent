@@ -8,7 +8,12 @@
 - **New kernel or big change: RAM boot first**, flash when it boots and has network. Risky changes in the RX path, CPU port
   or rings as a module parameter with the old behaviour as default.
 - **Do not halt U-Boot while cable loops are plugged in.** Vendor recovery modes may switch all ports without STP, and the
-  loop becomes a storm in your network. A normal reboot was harmless.
+  loop becomes a storm in your network.
+- **Connect it to your PC, not to a network others use.** After a normal reboot ours flooded a home network: logs had
+  filled the flash, the configuration was lost, and the default one had cable loops in the bridge. So:
+  - the default configuration of the image keeps the loop ports out of every bridge,
+  - logs go to `/tmp`, as `/root` moves along with every flash,
+  - a script refuses to flash or reboot unless `readlink /overlay/.fs_state` is 2 and no loop port is in a bridge.
 - **Lease the device:** a file with holder, purpose and time that every session and agent takes first. Held by someone
   else: report and stop.
 - **No base state.** Every test sets up and checks what it needs.
