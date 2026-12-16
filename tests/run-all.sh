@@ -82,6 +82,7 @@ list() {
 	echo "nexthop-conflicts 2 $R1 $P1 $R2 $P2 $FREE"
 	echo "l3-isolation 2 $R1 $P1 $R2 $P2"
 	echo "tc-vs-l3 2 $R1 $P1 $R2 $P2"
+	echo "l3-write-failure 2 $R1 $P1 $R2 $P2"
 	echo "qos-ets-qtbf 2 $P1 $R1 $R2 $P2"
 	echo "two-bridges 3 $R1 $P1 $R2 $P2 $R3 $P3"
 	echo "l3-gateway-move 3 $R1 $P1 $R2 $P2 $R3 $P3"
