@@ -67,6 +67,7 @@ done
 list() {
 	echo "l3-standalone-vlan-routing 1 $R1 $P1"
 	echo "bridge-leave-vlan-crash 1 $R1"
+	echo "l3-ipv6-src-route 0"
 	echo "fdb-cross-db-vlan 1 $R1 $P1"
 	echo "bridge-basics 2 $R1 $P1 $R2 $P2"
 	echo "bridge-multicast 2 $R1 $P1 $R2 $P2"
