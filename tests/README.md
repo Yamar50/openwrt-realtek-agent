@@ -19,6 +19,12 @@ routing other traffic for a moment. Stop `fw4` (`/etc/init.d/firewall stop`) bef
 
 ## Running all of them
 
+Copy the directory to the switch together with the commit it is from, which `run-all.sh`
+prints in its first line, next to a checksum of the scripts:
+
+    git log -1 --format=%h -- . > VERSION
+    tar c . | ssh root@switch 'mkdir -p /root/tests && tar x -C /root/tests'
+
 `bash run-all.sh <r1> <p1> <r2> <p2> <r3> <p3>` runs every test that the given cable
 loops (one to three) allow and prints one table: cases passed, failed and skipped,
 warnings in the kernel log while a test ran, and what it did not put back (port MAC
@@ -26,8 +32,8 @@ addresses, masters, devices, namespaces). Start it right after a cold boot; `-f 
 names one more switch port (default: the third loop), `-t "<test> ..."` picks tests. Run it without and with your patch, the
 second time with `-b <logs of the first run>`: it then lists every case and every single
 check that changed, so what is red on your family anyway does not get in the way, and a
-red case that breaks more is still noticed. Post the table with
-the SoC and the OpenWrt revision in the first line.
+red case that breaks more is still noticed. Post the whole output: the
+first lines name the tests, the SoC and the OpenWrt revision, and the NOTE and FAIL lines stand below the table.
 
 ## Tests
 
@@ -46,6 +52,7 @@ the SoC and the OpenWrt revision in the first line.
 | `l3-hw-contract.sh <r1> <p1> <r2> <p2>` | 2 loops (`r1-p1`, `r2-p2`) | End-to-end HW L3 contract (IPv4 + IPv6): CPU tx=0 + TTL/HL decrement, TTL/HL=1 exception trap (Time Exceeded), `GW_MAC_ERR` L2 bridging for non-switch DMAC, LPM add/delete order (`/28` vs `/24`), and delivery while the egress MAC is another one, back in hardware afterwards |
 | `port-separation.sh <s1> <h1> <s2> <h2>` | 2 loops (`s1-h1`, `s2-h2`) | Nothing passes between ports that are not bridged together: standalone, two bridges (VLAN-unaware, and VLAN-aware with the same VLANs), different PVIDs, isolated ports; 7 kinds of frames in 11 VLANs, both directions, with a control before and after. Asks what the kernel selftest `no_forwarding` asks, without waiting 5 s for every ping that must fail |
 | `two-bridges.sh <r1> <p1> <r2> <p2> <r3> <p3>` | 3 loops (`r1-p1`, `r2-p2`, `r3-p3`) | Two bridges with a host of the same MAC address each: frames for the host in one bridge arrive there also after its twin in the other has spoken, for VLAN-unaware bridges, VLAN-aware ones with different VLANs and with the same VLAN (untagged and tagged), and one of each kind; and the router answers in both bridges with one address |
+| `l2-bucket.sh <r1> <p1> <r2> <p2>` | 2 loops (`r1-p1`, `r2-p2`) | More addresses in one bucket of the L2 table than it and the CAM take: every one still gets its frames, also after all of them moved to the other port, a static entry next to them works, and a flush leaves none behind. The addresses collide by construction, for both hash algorithms of each family |
 | `bridge-basics.sh <s1> <h1> <s2> <h2>` | 2 loops (`s1-h1`, `s2-h2`) | The bridge forwards as configured, with and without VLAN filtering: learning, moving, ageing, flood flags, VLAN membership, other TPIDs, priority tags, no PVID, locked ports and MAB. Asks what the kernel selftests `bridge_vlan_unaware`, `bridge_vlan_aware` and `bridge_locked_port` ask, and names what failed |
 | `bridge-multicast.sh <s1> <h1> <s2> <h2>` | 2 loops (`s1-h1`, `s2-h2`) | Multicast goes where the bridge wants it: entries by hand, real IGMPv2/v3 and MLDv1/v2 joins and leaves, two groups that share a MAC address and two sources of one group, groups of the bridge itself, 224.0.0.x and ff02::1, port down and up, queries with the tag of their VLAN. Asks what the forwarding parts of `bridge_mdb` and `bridge_vlan_mcast` ask; no source lists, which DSA does not hand to drivers |
 | `host-delivery.sh <s> <h>` | 1 loop (`s-h`) | The CPU gets what is meant for it, in eight set-ups (port, VLAN upper, bridges with and without VLAN filtering, and VLAN uppers of those): own and second address, broadcast, joined groups, promiscuous and allmulticast, STP, LLDP, 802.1X, PTP. Asks what the kernel selftest `local_termination` asks, plus the control protocols |

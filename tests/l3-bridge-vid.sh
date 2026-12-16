@@ -94,7 +94,8 @@ measure() {	# <name> <egress device> <hw: the switch has to route|any: the CPU m
 	GOT=$(($(echos) - e0)); CPU=$(($(tx "$2") - c0))
 	if [ "$GOT" -ge "$N" ]; then
 		case "${NOHW:+any}${NOHW:-$3}:$s" in
-		hw:rt_offload|any:rt_offload) [ "$CPU" -le 2 ] && ok=1 ;;
+		# the bridge sends some ARP, ND and MLD of its own; routed by the CPU, it would be all $N and more
+		hw:rt_offload|any:rt_offload) [ "$CPU" -le 5 ] && ok=1 ;;
 		hw:*) ;;
 		*) ok=1 ;;
 		esac

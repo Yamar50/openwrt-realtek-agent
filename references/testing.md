@@ -42,6 +42,13 @@ of `tc_flower`, `smcroute` and `pkill` are for `router` and `router_multicast`.
 
 Kernel: `CONFIG_NET_L3_MASTER_DEV=y` (VRF). For measurements also `KERNEL_PERF_EVENTS`, `KALLSYMS`, `DEBUG_FS`.
 
+**Shorter waits, same tests.** `lib.sh` takes its waits from the environment: `WAIT_TIME=3 PING_COUNT=3 PING_TIMEOUT=2`
+gave the same verdicts as the defaults (5, 10, 5) on RTL8380 in bridge_vlan_unaware, bridge_vlan_aware, bridge_locked_port,
+bridge_mdb and local_termination. Less than 3 s of `WAIT_TIME` cuts into IPv6 DAD, and ten pings 0.1 s apart do not fit
+into a timeout of one second. An exported shell function that turns `sleep 1` into 0.4 s works for the bridge tests, but not
+for local_termination, where it keeps the capture open: the last packet went missing, three cases red. It saves about 15 %;
+the rest is the CPU running `ip`, `tc` and `jq`. Say in the PR which values you used.
+
 ### A red test is not a red driver
 
 Check these before looking into the driver:

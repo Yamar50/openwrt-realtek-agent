@@ -19,6 +19,8 @@
 #   5-8    a member goes down, locally and by losing the link, and comes back
 #   9      frames lost while a member goes down under traffic
 #   10, 11 a member leaves the bond and joins again
+#   11a    layer2+3: flows that differ only in their UDP ports share a member
+#   11b    layer3+4, which RTL838x and RTL839x offload as well: the same flows use both
 #   12, 13 the bond as a router port: routed from its VLAN upper, not from a VLAN without one
 #
 # Usage: bash lag-hw.sh <r1> <p1> <r2> <p2> <r3> <p3>
@@ -105,19 +107,20 @@ wait_link() {	# <port>...: until every one has a link, then for the bond to use 
 
 # Count echo requests per far port, and those the CPU gets on R3 (no promiscuous mode there). No pe() or cl() here:
 # $! would be the shell around the function, and tcpdump would outlive the kill.
+WHAT=icmp; LINE="echo request"	# what cap_start captures and cap_stop counts
 cap_start() {
-	ip netns exec lag_pe tcpdump -l -n -i "$P1" -Q in icmp >"$T/p1" 2>/dev/null & TDS=$!
-	ip netns exec lag_pe tcpdump -l -n -i "$P2" -Q in icmp >"$T/p2" 2>/dev/null & TDS="$TDS $!"
-	ip netns exec lag_cl tcpdump -l -n -i "$P3" -Q in icmp >"$T/p3" 2>/dev/null & TDS="$TDS $!"
-	tcpdump -p -l -n -i "$R3" -Q in icmp >"$T/cpu" 2>/dev/null & TDS="$TDS $!"
+	ip netns exec lag_pe tcpdump -l -n -i "$P1" -Q in "$WHAT" >"$T/p1" 2>/dev/null & TDS=$!
+	ip netns exec lag_pe tcpdump -l -n -i "$P2" -Q in "$WHAT" >"$T/p2" 2>/dev/null & TDS="$TDS $!"
+	ip netns exec lag_cl tcpdump -l -n -i "$P3" -Q in "$WHAT" >"$T/p3" 2>/dev/null & TDS="$TDS $!"
+	tcpdump -p -l -n -i "$R3" -Q in "$WHAT" >"$T/cpu" 2>/dev/null & TDS="$TDS $!"
 	sleep 3
 }
 cap_stop() {
 	sleep 1
 	for i in $TDS; do kill "$i" 2>/dev/null; wait "$i" 2>/dev/null; done
 	TDS=
-	C1=$(grep -c "echo request" "$T/p1"); C2=$(grep -c "echo request" "$T/p2")
-	C3=$(grep -c "echo request" "$T/p3"); CPU=$(grep -c "echo request" "$T/cpu")
+	C1=$(grep -c "$LINE" "$T/p1"); C2=$(grep -c "$LINE" "$T/p2")
+	C3=$(grep -c "$LINE" "$T/p3"); CPU=$(grep -c "$LINE" "$T/cpu")
 }
 
 flows() {	# 16 sources behind R3, PER requests each, all at the same time; sets C1, C2, CPU
@@ -214,6 +217,38 @@ check "10. $R1 leaves the bond, stays up: everything through $R2" $ok "$(D)"
 ip link set "$R1" down; ip link set "$R1" master lag_sw; ip link set "$R1" up; wait_link "$R1" "$R2"; flows
 [ $((C1 + C2)) -eq $TOTAL ] && [ "$C1" -gt 0 ] && [ "$C2" -gt 0 ] && ok=1 || ok=0
 check "11. $R1 joins again: both members" $ok "$(D)"
+
+# One pair of addresses, 16 source ports, 4 times
+udp() {
+	WHAT="udp and dst port 9"; LINE="UDP"
+	cap_start
+	for i in 1 2 3 4; do cl mausezahn "$P3" -q -c 1 -a $CLMAC -b $PEMAC -A 192.0.2.101 -B 192.0.2.2 -t udp "sp=2000-2015,dp=9" >/dev/null 2>&1; done
+	cap_stop
+	WHAT=icmp; LINE="echo request"
+}
+UD() { echo "$P1=$C1 $P2=$C2 of 64 cpu=$CPU"; }
+if command -v mausezahn >/dev/null 2>&1; then
+	udp
+	[ $((C1 + C2)) -eq 64 ] && { [ "$C1" -eq 0 ] || [ "$C2" -eq 0 ]; } && { [ -n "${NOHW:-}" ] || [ "$CPU" -le 2 ]; } && ok=1 || ok=0
+	check "11a. layer2+3: 16 UDP flows of one address pair share a member" $ok "$(UD)"
+	for p in "$R1" "$R2"; do ip link set "$p" nomaster; ip link set "$p" down; done
+	ip link set lag_sw type bond xmit_hash_policy layer3+4
+	for p in "$R1" "$R2"; do ip link set "$p" master lag_sw; ip link set "$p" up; done 2>"$T/l34"
+	wait_link "$R1" "$R2"
+	if [ -z "${NOHW:-}" ] && grep -qi "not supported" "$T/l34"; then
+		echo "SKIP: 11b. the driver does not offload layer3+4"
+	else
+		udp
+		[ $((C1 + C2)) -eq 64 ] && [ "$C1" -gt 0 ] && [ "$C2" -gt 0 ] && { [ -n "${NOHW:-}" ] || [ "$CPU" -le 2 ]; } && ok=1 || ok=0
+		check "11b. layer3+4: they use both, forwarded by the switch" $ok "$(UD)"
+	fi
+	for p in "$R1" "$R2"; do ip link set "$p" nomaster; ip link set "$p" down; done
+	ip link set lag_sw type bond xmit_hash_policy layer2+3
+	for p in "$R1" "$R2"; do ip link set "$p" master lag_sw; ip link set "$p" up; done
+	wait_link "$R1" "$R2"
+else
+	echo "SKIP: 11a. and 11b. no mausezahn"
+fi
 
 # The bond as a router port, the gateway behind R3: VLAN 20 with an upper on the bond, 99 without one
 ip link set lag_sw nomaster; ip link set "$R3" nomaster; ip link del $BR

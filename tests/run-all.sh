@@ -71,6 +71,7 @@ list() {
 	echo "bridge-basics 2 $R1 $P1 $R2 $P2"
 	echo "bridge-multicast 2 $R1 $P1 $R2 $P2"
 	echo "port-separation 2 $R1 $P1 $R2 $P2"
+	echo "l2-bucket 2 $R1 $P1 $R2 $P2"
 	echo "host-delivery 1 $R1 $P1"
 	echo "bridge-unaware-isolation 2 $R1 $P1 $R2 $P2"
 	echo "bridge-qinq 2 $R1 $P1 $R2 $P2"
@@ -101,9 +102,12 @@ state() {
 		echo "sysctl $d=$(cat /proc/sys/net/$d 2>/dev/null)"
 	done
 }
+# Which tests these are: the commit, if whoever copied them here left it in VERSION (see README.md), and a checksum
+VER=$(cat "$DIR/VERSION" 2>/dev/null || git -C "$DIR" log -1 --format=%h -- . 2>/dev/null)
+VER="${VER:-of unknown version} (sum $(cat "$DIR"/*.sh | md5sum | cut -c1-8))"
 KBAD='WARNING:|BUG:|Oops|Call Trace|refcount|use-after-free|possible (circular|recursive)|inconsistent lock state|blocked for more than|rcu.*stall|unregister_netdevice: waiting'
 
-echo "# run-all on $* ${FREE:+free $FREE }($(uname -r), $(sed -n 's/^DISTRIB_REVISION=//p' /etc/openwrt_release 2>/dev/null | tr -d "'\""), $(date '+%F %T'))"
+echo "# run-all, tests $VER, on $* ${FREE:+free $FREE }($(uname -r), $(sed -n 's/^DISTRIB_REVISION=//p' /etc/openwrt_release 2>/dev/null | tr -d "'\""), $(date '+%F %T'))"
 grep -m1 -E "^(system type|machine)" /proc/cpuinfo 2>/dev/null | sed 's/^/# /'
 printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" test PASS FAIL SKIP NOTE kernel left sec result
 # Lockdep checks nothing more after its first report. 1: it is active, 0: it has switched itself off, empty: not built in
@@ -114,7 +118,10 @@ list >"$OUT/list"
 for t in $ONLY; do grep -q "^$t " "$OUT/list" || { echo "ABORT: no test $t"; exit 2; }; done
 # Ctrl-C: the test runs in the background, which makes it deaf to the key; it cleans up when told to end
 pid=
-trap '[ -n "$pid" ] && { kill -TERM "$pid"; wait "$pid"; } 2>/dev/null; echo; echo "interrupted"; exit 130' INT TERM
+# Each test is a process group of its own, and ends as one: its pings and captures outlive its shell otherwise
+command -v setsid >/dev/null 2>&1 && SETSID=setsid || SETSID=
+end() { if [ -n "$SETSID" ]; then kill -TERM -- "-$1"; else kill -TERM "$1"; fi 2>/dev/null; }
+trap '[ -n "$pid" ] && { end "$pid"; wait "$pid"; } 2>/dev/null; echo; echo "interrupted"; exit 130' INT TERM
 while read -r t need args <&3; do
 	if [ -n "$ONLY" ]; then case " $ONLY " in *" $t "*) ;; *) continue ;; esac; fi
 	if [ "$need" -gt "$LOOPS" ] || [ ! -f "$DIR/$t.sh" ]; then
@@ -129,13 +136,14 @@ while read -r t need args <&3; do
 	echo "$mark" >/dev/kmsg 2>/dev/null
 	s=$(date +%s)
 	# shellcheck disable=SC2086
-	bash "$DIR/$t.sh" $args >"$log" 2>&1 </dev/null & pid=$!
+	$SETSID bash "$DIR/$t.sh" $args >"$log" 2>&1 </dev/null & pid=$!
 	late=
 	while kill -0 "$pid" 2>/dev/null; do
-		if [ $(($(date +%s) - s)) -ge "$LIMIT" ]; then late=1; kill -TERM "$pid" 2>/dev/null; break; fi
+		if [ $(($(date +%s) - s)) -ge "$LIMIT" ]; then late=1; end "$pid"; break; fi
 		sleep 1
 	done
-	wait "$pid"; rc=$?; pid=
+	wait "$pid"; rc=$?
+	end "$pid"; pid=	# what it left running in the background
 	s=$(($(date +%s) - s))
 	sleep 1
 	dmesg | awk -v m="$mark" 'seen {print} index($0, m) {seen = 1}' >"$OUT/$t.dmesg"
@@ -163,7 +171,7 @@ for f in "$OUT"/*.txt; do
 	[ "$f" -nt "$OUT/list" ] || continue	# of an earlier run
 	t=$(basename "$f" .txt)
 	# the single checks of a red case stand below it, with a dash
-	awk '/^(FAIL|ABORT)/ {p = 1; print; next} /^      - / {if (p) print; next} {p = 0}' "$f" | sed "s/^/$t: /"
+	awk '/^(FAIL|ABORT|NOTE)/ {p = 1; print; next} /^      - / {if (p) print; next} {p = 0}' "$f" | sed "s/^/$t: /"
 	grep -E "$KBAD" "$OUT/$t.dmesg" 2>/dev/null | head -5 | sed "s/^/$t: kernel: /"
 	sed "s/^</$t: was /; s/^>/$t: now /" "$OUT/$t.left" 2>/dev/null
 done

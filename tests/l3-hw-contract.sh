@@ -67,7 +67,7 @@ tx_pkts() { cat "/sys/class/net/$1/statistics/tx_packets"; }
 # The TTL or hop limit the requests arrive with at the gateway. The one of the replies says nothing about the
 # hardware: the way back to the client is an on-link route, which the CPU routes.
 CAP=$(mktemp); TD=
-cap_start() { ip netns exec l3c_gw tcpdump -l -n -v -Q in -i "$P1" "$1" >"$CAP" 2>/dev/null & TD=$!; sleep 2; }
+cap_start() { ip netns exec l3c_gw tcpdump -l -n -v -Q in -i "${2:-$P1}" "$1" >"$CAP" 2>/dev/null & TD=$!; sleep 2; }
 cap_ttl() { sleep 1; kill "$TD" 2>/dev/null; wait "$TD" 2>/dev/null; sed -n "s/.*$1 \([0-9]*\).*/\1/p" "$CAP" | sort -u | tr "\n" " " | sed "s/ $//"; }
 
 cleanup() {
@@ -212,13 +212,15 @@ ip -n l3c_gw addr add 192.0.21.3/24 dev "$P1.20"; ip -n l3c_cl addr add 192.0.21
 sleep 2
 leg=1; ip netns exec l3c_cl ping -c 3 -W 1 192.0.21.3 >/dev/null 2>&1 || leg=0
 ip -n l3c_cl addr del 192.0.21.2/24 dev "$P2"
+# Bridged means that the requests arrive in VLAN 20, with the TTL they were sent with. The replies say nothing about
+# it: the gateway sends them with a TTL of its own.
+cap_start "icmp[icmptype] = icmp-echo and dst 203.0.113.20" "$P1.20"
 out=$(ip netns exec l3c_cl ping -c 10 -i 0.05 -W 1 -t 64 203.0.113.20 2>/dev/null)
 rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
-ttl=$(echo "$out" | awk '/ttl=/{sub(/.*ttl=/,""); sub(/[^0-9].*/,""); print; exit}')
-# Bridged means TTL=64 (not decremented by router) and all 10 arrive
+ttl=$(cap_ttl "ttl")
 if [ "$leg" = 1 ]; then
-	[ "$rx" -ge 10 ] && [ "${ttl:-0}" -eq 64 ] && ok=1 || ok=0
-	check "5. GW_MAC_ERR: non-switch DMAC on routed prefix bridged" "$ok" "rx=$rx/10 ttl=${ttl:-?} (want 64)"
+	[ "$rx" -ge 10 ] && [ "$ttl" = 64 ] && ok=1 || ok=0
+	check "5. GW_MAC_ERR: non-switch DMAC on routed prefix bridged" "$ok" "rx=$rx/10 ttl at the gateway=${ttl:-none seen} (want 64)"
 else
 	echo "SKIP: 5. GW_MAC_ERR: the tagged leg to $P1.20 does not work (standalone ports that filter by VLAN drop it)"
 fi
