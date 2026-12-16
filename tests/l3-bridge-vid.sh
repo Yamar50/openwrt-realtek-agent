@@ -53,6 +53,8 @@ PASS=0
 FAIL=0
 BR=br_vid0
 DST=203.0.113.1
+NET6=2001:db8:113::/48
+DST6=2001:db8:113::1
 RMAC=$(cat "/sys/class/net/$R1/address")
 P1MAC=$(cat "/sys/class/net/$P1/address"); P2MAC=$(cat "/sys/class/net/$P2/address")
 
@@ -104,6 +106,22 @@ measure() {	# <name> <egress device> <hw: the switch has to route|any: the CPU m
 	[ "$s" = rt_offload ] || [ "$3" = hw ] || echo "NOTE: ${1%% *} the route stays with the CPU (${s:-no flag})"
 }
 
+# The same for an IPv6 route, where the switch has to route
+echos6() { ip netns exec vid_gw awk '/^Icmp6InEchos /{print $2}' /proc/net/snmp6; }
+state6() { ip -6 route show $NET6 | grep -o "rt_offload_failed\|rt_offload\|rt_trap" | head -1; }
+measure6() {	# <name> <egress device>
+	local e0 c0 s ok=0
+	ping -6 -c 2 -W 1 2001:db8:51::2 >/dev/null 2>&1; ip netns exec vid_cl ping -6 -c 2 -W 1 2001:db8:52::1 >/dev/null 2>&1
+	for i in $(seq 1 10); do [ "$(state6)" = rt_offload ] && break; sleep 1; done
+	sleep 1
+	s=$(state6); e0=$(echos6); c0=$(tx "$2")
+	ip netns exec vid_cl ping -6 -c "$N" -i 0.05 -W 1 -q $DST6 >/dev/null 2>&1 || true
+	sleep 1
+	GOT=$(($(echos6) - e0)); CPU=$(($(tx "$2") - c0))
+	[ "$GOT" -ge "$N" ] && { [ -n "${NOHW:-}" ] || { [ "$s" = rt_offload ] && [ "$CPU" -le 5 ]; }; } && ok=1
+	check "$1" "$ok" "gw=$GOT/$N cpu_tx=$CPU route=${s:-none}"
+}
+
 bridge_new() {	# <name>: VLAN-unaware, with the switch MAC, up, no ports yet
 	ip link add "$1" address "$RMAC" type bridge vlan_filtering 0
 	ip link set "$1" up
@@ -114,6 +132,7 @@ join() { for p in "$@"; do ip link set "$p" master $BR; done; }	# <port>...
 cleanup() {
 	trap "" INT TERM
 	[ -n "${FWD4:-}" ] && sysctl -qw net.ipv4.ip_forward="$FWD4"
+	[ -n "${FWD6:-}" ] && sysctl -qw net.ipv6.conf.all.forwarding="$FWD6"
 	ip route del 203.0.113.0/24 2>/dev/null || true
 	for ns in vid_gw vid_cl; do ip netns del "$ns" 2>/dev/null || true; done
 	sleep 1	# the ports come back from the namespaces
@@ -196,9 +215,17 @@ bridge_new $BR; ip link add vid_d0 type dummy || echo "NOTE: 5. no dummy device 
 ip link set vid_d0 master $BR; ip link set vid_d0 up
 ip link set $BR address "$RMAC"
 ip addr add 198.51.100.1/24 dev $BR; ip addr add 192.0.2.1/24 dev $BR
-ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR; sleep 2
+ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR
+FWD6=$(sysctl -n net.ipv6.conf.all.forwarding); sysctl -qw net.ipv6.conf.all.forwarding=1
+ip -6 addr add 2001:db8:51::1/64 dev $BR nodad; ip -6 addr add 2001:db8:52::1/64 dev $BR nodad
+ip -n vid_gw -6 addr add 2001:db8:51::2/64 dev "$P1" nodad; ip -n vid_gw -6 addr add $DST6/128 dev lo nodad
+ip -n vid_cl -6 addr add 2001:db8:52::2/64 dev "$P2" nodad; ip -n vid_cl -6 route add $NET6 via 2001:db8:52::1
+ip -6 route add $NET6 via 2001:db8:51::2 dev $BR; sleep 2
+echo "NOTE: 5. before a port joined: IPv4 $(state | grep . || echo none), IPv6 $(state6 | grep . || echo none)"
 join "$R1" "$R2"; sleep 4
-measure "5. route added before the first switch port joined" $BR hw
+measure "5a. route added before the first switch port joined" $BR hw
+measure6 "5b. the same for an IPv6 route" $BR
+sysctl -qw net.ipv6.conf.all.forwarding="$FWD6"; FWD6=
 ip route del 203.0.113.0/24; ip link del $BR; ip link del vid_d0
 
 # 6 and 7: a route through a VLAN upper, first without VLAN filtering (no VLAN of its own in the switch)

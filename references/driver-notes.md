@@ -1,0 +1,87 @@
+# Driver notes: what cost us a review round or a bug
+
+## What the kernel tells the driver, and when
+
+- Read what the core already passes on, and which `ds->` flags gate it, before you write a notifier or a scan. Example:
+  `port_set_host_flood()` comes when a port turns promiscuous (bridge ports do when a VLAN upper of the bridge has an
+  address of its own), but only if `dsa_switch_supports_uc_filtering()`.
+- DSA does not pass on a change of only the flags of a bridge's own VLANs (new PVID, untagged); a switchdev blocking
+  notifier sees it. Notifiers come before the change is complete: queue a work that takes RTNL and read the state there.
+- The kernel reports some events twice: deleting a neighbour gives FAILED, then the removal.
+- `dsa_fdb_present_in_other_db()` compares only within one `db.type`. Where VIDs share L2 keys across `DSA_DB_PORT` and
+  `DSA_DB_BRIDGE`, check both before you remove a CPU port entry.
+- `port_bridge_join()`: `-EOPNOTSUPP` leaves the bridge in software, any other error fails the enslavement.
+- Entries of a bridge database without a VID (the bridge's address, host and MDB entries) are not replayed when
+  `vlan_filtering` changes. A driver that keeps them in a VID of its own keeps that VID as long as the bridge exists.
+
+## Writing hardware state
+
+- **State spread over several entries has no atomic write.** Order the writes so that every step handles every frame
+  right: the catch-all goes in before a narrower entry relies on it, and out after. For a list of allow rules that ends
+  in a trap: trap into the first entry, the trap at its new place, the rules after the first, the first entry last.
+- Setup that later code relies on (a PIE template, a reserved range) has to fail the setup when it fails.
+- **Who removes a writer names the new one.** Dropping a core callback or flag (as
+  `ds->needs_standalone_vlan_filtering`) drops every field and every check of that path. On RTL8380 the untag masks were
+  never written at setup, and routed frames left untagged after a cold boot. The SDK's init and `*_create` functions show
+  which fields the hardware expects.
+- When something moves (a bridge's frames to another VID), grep every place that derives the old value, e.g. L3 next
+  hops taking `vlan_dev_vlan_id()` or 0.
+
+## After a write that failed
+
+- Fall back to one entry that is right on its own, such as a trap of the whole match. If that is what was asked for,
+  report success.
+- **Judge what the entries hold now, not what was meant.** Read them back: a reused entry may still hold its previous
+  owner's rule, and an empty one lets frames reach a lower entry. A read-back checks every entry the state relies on,
+  not only the first, and accepts every state the failure path leaves behind. Otherwise removal takes the row for
+  someone else's, leaves it in the table, and all later rows are one off from where the driver counts them.
+- **Write again without waiting for a change that may never come.** A work at a fixed interval is enough. Events use
+  `mod_delayed_work(.., 0)`, so that a real change runs at once; the work itself uses `queue_delayed_work()`, which
+  leaves a pending run alone. A growing delay grows with every event that fails, too.
+- **List everybody who writes from what the driver remembers**: works, moves, flag reports. The kernel may have moved
+  on. Twice a route went back to a gateway the kernel had dropped: after its trap failed, the retry and the fast age
+  work wrote the old state again; and while it waited for the switch to learn the address, nothing ended the wait. The
+  handler of the event that makes the state wrong has to end the wait before any early return, or the work looks the
+  neighbour up again. Tests: `l3-write-failure.sh`, `l3-gateway-gone.sh`.
+
+## References
+
+- An entry that stands for one kernel object today can stand for several tomorrow (a source-specific route joins).
+  Let go of the reference at that moment, or the object outlives its deletion. It shows when the network device cannot
+  be removed any more ("waiting for ... to become free").
+
+## Routing in hardware
+
+- **Hardware must not route more than Linux does.** A rule that matches only the destination also routes frames from a
+  VLAN that is only bridged, past the VLAN separation. Test what must not be routed as well
+  (`tests/l3-vlan-separation.sh`). RTL930x matches router MACs with a VID mask, RTL83xx needs PIE rules before the routes.
+- On RTL838x and RTL839x the port isolation mask applies to routed frames too (RTL930x has
+  `PORT_ISO_RESTRICT_ROUTE_CTRL`): leave such ingress ports to the CPU, or the route is a black hole.
+- The kernel takes a gateway the switch routes to for an idle one and stops probing it; its L2 entry ages out. Report
+  gateways as used from a periodic pass when a counter or hit bit moves, as mlxsw and prestera do.
+
+## Traps
+
+- **A new trap needs a decoder that knows it.** Check per family that `rteth_*_decode_tag()` clears `l2_offloaded` for
+  it, or the bridge takes the frame as forwarded already. RTL83xx set flag bits, RTL93xx a reason code for some traps and
+  only a flag for others (`L2_DYN_PMV` with reason 0). SDK: tag layout in `system/include/private/drv/nic/nic_rtl9300.h`
+  and `nic_rtl9310.h`, mapping in `system/drv/nic/nic_rtl9300.c`.
+
+## Registers and tables
+
+- Table layouts: `src/hal/chipdef/<family>/rtk_<family>_tableField_list.c` in the SDK (offset, length). Check a driver's
+  layout with a script, not by eye.
+- The same bit name can mean something else on another chip: RTL838x tells `KEEP_FORMAT` from `KEEP_CONTENT`; the one
+  `ITAG_KEEP` bit of the others freezes the VID and breaks routing on standalone ports.
+
+## C details reviewers and compilers catch
+
+- `regmap_set_bits()`/`regmap_clear_bits()` instead of `regmap_update_bits()` with the same mask; the driver's enums
+  (`enum otto_l2_action`) instead of local defines; no defines left that nobody uses.
+- Guard switchdev callbacks with their change mask (`flags.mask` in `port_bridge_flags()`).
+- `dsa_is_user_port(ds, p)` dereferences `dsa_to_port()` without a NULL check: for an unchecked `p` use
+  `dp = dsa_to_port(ds, p); dp && dsa_port_is_user(dp)`.
+- Initialise table entry structs (`= {}`) before a lookup. Not every reader fills every field, and OpenWrt builds with
+  `CONFIG_INIT_STACK_NONE`. A test that flips with an unrelated patch points at this.
+- The frame limit is 1024 bytes and an error; `struct pie_rule` is a few hundred. Reuse one or pass it in. Only a compile
+  shows this, not checkpatch.

@@ -1,0 +1,89 @@
+# RTL838x
+
+RTL8380M (D-Link DGS-1210-10P), OpenWrt main b46cd5b9d, 2026-12-16, three loops. Most of what is red on main is fixed by
+openwrt#27421, so the second column is main with that pull request, on the same day.
+
+## `run-all.sh`
+
+Cases passed:
+
+| Test | main | with openwrt#27421 |
+|---|---|---|
+| `bridge-basics` | 10/17 | 12/17 |
+| `bridge-leave-vlan-crash` | crash | 1/1 |
+| `bridge-multicast` | 2/10 | 9/10 |
+| `bridge-qinq` | 7/10 | 10/10 |
+| `bridge-unaware-isolation` | 2/4 | 4/4 |
+| `fdb-cross-db-vlan` | 4/6 | 6/6 |
+| `host-delivery` | 20/32 | 21/32 |
+| `l2-bucket` | 4/5 | 5/5 |
+| `l3-bridge-vid` | 0/1 | 8/8 |
+| `l3-gateway-gone` | 3/4* | 4/4 |
+| `l3-gateway-move` | 2/2 | 2/2 |
+| `l3-hw-contract` | 6/6 | 7/7 |
+| `l3-ipv6-src-route` | 3/3 | 3/3 |
+| `l3-isolation` | 1/4 | 4/4 |
+| `l3-standalone-vlan-routing` | 1/2 | 2/2 |
+| `l3-vlan-separation` | 13/13 | 13/13 |
+| `l3-write-failure` | skipped | skipped |
+| `lag-hw` | 14/15 | 15/15 |
+| `nexthop-conflicts` | 5/9 | 9/9 |
+| `port-separation` | 7/9 | 9/9 |
+| `qos-ets-qtbf` | abort | skipped |
+| `tc-vs-l3` | 10/12 | 10/12 |
+| `two-bridges` | 2/6 | 4/6 |
+
+\* Case 3 asked for more than it should and was red. It is counted here by its present rule, from the same log: 20 of 20 pings
+arrived.
+
+`bridge-leave-vlan-crash` was left out on main, where it reboots the switch. `l3-write-failure` needs a test kernel, and
+`qos-ets-qtbf` a driver that offloads ETS; on main it stops earlier, at tagged frames on a standalone port.
+
+## Why
+
+Red on main, green with openwrt#27421:
+
+| Cases | Reason |
+|---|---|
+| `bridge-leave-vlan-crash` | leaving a bridge with a VLAN upper crashes the kernel |
+| most of `bridge-multicast`, `bridge-qinq`, `bridge-unaware-isolation`, `nexthop-conflicts`, `l3-standalone-vlan-routing`, `port-separation` 1 and 9 (the controls), `bridge-basics` U5 and L1 | standalone ports filter by VLAN and look up frames in the FDB of whatever VLAN they come in with. The far ends of the loops are standalone ports |
+| `host-delivery` 5a to 7a "own", `fdb-cross-db-vlan` 2, 4b | addresses that are not entered |
+| `l3-isolation` 1 to 3, `nexthop-conflicts` 1c, 2b, 3b, `lag-hw` 12 | the gateway of the test is cabled to the same switch, and its port drops the frame at the route's own next hop entry. A gateway of its own is not affected |
+| `two-bridges` 1, 5 | one FDB for all VLAN-unaware bridges |
+| `l3-bridge-vid` | routes through a VLAN-unaware bridge stay with the CPU |
+| `l3-gateway-gone` 2 | a route whose gateway the switch has not learnt waits for the next update of the neighbour |
+| `l2-bucket` 4 | not looked at yet |
+
+Red with openwrt#27421 as well:
+
+| Cases | Reason | Pull request |
+|---|---|---|
+| `bridge-basics` U3, A3 | the flood flags of a port are ignored | openwrt#27387 |
+| `bridge-basics` U2, A2, L3 | an entry added from outside, or a locked one, does not move with its host | openwrt#27365 |
+| `tc-vs-l3` 9, 10 | rules are placed in the order they were added, not by `pref` | |
+| `two-bridges` 3, 4 | one FDB per VID: VLAN-aware bridges with the same VID share it | |
+| `host-delivery` 3a, 4a, 5a, 7a, 8a "second", 3b to 8b | macvlan on a bridge and a promiscuous bridge do not reach the hardware | |
+| `bridge-multicast` M2 | DSA does not count the entries of a user port by MAC address: a gap of the kernel | |
+
+With lockdep `host-delivery` can report "inconsistent lock state" in `macvlan_process_broadcast` (the log names
+`macvlan_common_newlink`): a bug of macvlan on 32-bit CPUs. Lockdep is off after it, so run the others first.
+
+## Kernel selftests
+
+With `WAIT_TIME=3 PING_COUNT=3 PING_TIMEOUT=2`. The router tests ran on an older main (627e6a560):
+
+| Test | Passed |
+|---|---|
+| bridge_vlan_unaware, bridge_vlan_aware, bridge_locked_port | 2/9, 9/13, 3/8 |
+| bridge_mdb (without its large dump) | 20/24 |
+| router, router_bridge, router_vid_1, router_broadcast, router_bridge_vlan | 9/9, 10/10, 2/2, 16/16, 3/9 |
+
+What the chip cannot do:
+- `sch_red`: no RED in hardware.
+- `tc_actions` `mirred redirect` (`skip_sw`): isolation drops redirects between front ports, also with `force=1`, and
+  `COPY_TO_PORT` with `DROP` drops the copy as well. `2nd_vlan_push`: no `goto chain`, no egress ACL offload.
+- `tc_flower` (`skip_sw`): no fields for `ip_ttl`, `mpls_*`, `erspan_opts`; `ip_flags` fails at `act_gact continue`. The other 8
+  can pass.
+
+What the driver does not do yet: `gact ok` (`pass`) in `tc_actions`. `bridge_vlan_mcast` "router port only" passed once mausezahn
+was fixed; recheck before you work on router ports (openwrt#18780).

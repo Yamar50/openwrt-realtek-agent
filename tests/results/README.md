@@ -1,0 +1,21 @@
+# Test results per family
+
+What passes on plain OpenWrt main today, and why the rest does not. One file per family, always the latest state; older ones
+are in the git history.
+
+| Family | Tested on | OpenWrt main | `run-all.sh` | File |
+|---|---|---|---|---|
+| RTL838x | RTL8380M, D-Link DGS-1210-10P | b46cd5b9d | 4 of 23 green, 16 with openwrt#27421 | [rtl838x.md](rtl838x.md) |
+| RTL839x | | | nobody yet | |
+| RTL930x | | | nobody yet | |
+| RTL931x | | | nobody yet | |
+
+## Adding yours
+
+1. Build plain main, without patches of your own. Boot it cold and stop the firewall.
+2. Copy the tests with their `VERSION` file and run `run-all.sh` with as many loops as you have (see
+   [../README.md](../README.md)). Two loops are enough for most tests.
+3. Open a pull request with `results/<family>.md`, or paste the whole output into an issue and we add it.
+
+Reasons are welcome but not needed: a red case without one tells the next person where to look. Say "not looked at yet" instead
+of guessing.
