@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Verify tagged DSA_DB_PORT host FDB handling on rtl_otto:
 #   1. Standalone port with VLAN upper installs no VID 100 entries.
 #   2. VLAN upper + macvlan on a single-port vlan_filtering=1 bridge installs
@@ -50,16 +51,20 @@ count_v100() {
 }
 
 cleanup() {
+	trap "" INT TERM
 	ip link del mv_test0 2>/dev/null || true
 	ip link del br_fdb_a 2>/dev/null || true
 	ip link del br_fdb_b 2>/dev/null || true
 	ip link del "$P1.100" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap "exit 130" INT TERM
 
 echo "# fdb-cross-db-vlan on $P1, $P2 ($(uname -r), $(date '+%F %T'))"
 ip link set "$P1" up
 ip link set "$P2" up
+
+[ "$(count_v100)" -eq 0 ] || { echo "ABORT: VLAN 100 is in use on this switch"; exit 1; }
 
 # 1. Standalone VLAN upper must not write VID 100 host entries
 ip link add name "$P1.100" link "$P1" type vlan id 100

@@ -1,0 +1,254 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Does hardware L3 routing uphold the Linux routing contract? (RTL838x / RTL839x / RTL930x)
+#
+# Kernel net/forwarding router* selftests check end-to-end reachability, not
+# whether packets were actually routed in hardware or whether hardware routing
+# exceptions fall back to the CPU cleanly. This script verifies:
+#   1. IPv4 HW forwarding (CPU egress tx=0, TTL of the request decremented, seen at the gateway).
+#   2. IPv4 TTL=1 exception trapped to CPU (ICMP Time Exceeded).
+#   3. IPv6 HW forwarding (CPU egress tx=0, Hop Limit of the request decremented, seen at the gateway).
+#   4. IPv6 Hop Limit=1 exception trapped to CPU (ICMPv6 Time Exceeded).
+#   5. GW_MAC_ERR: frame to a routed prefix whose DMAC is NOT the switch MAC
+#      must be L2-bridged to its real L2 peer, not routed or dropped. Needs a
+#      driver whose standalone ports take tagged frames (skipped otherwise).
+#   6. Longest-prefix-match (LPM) order across add / replace / delete (/24 vs /28).
+#   7. Router MAC change (NETDEV_CHANGEADDR): non-switch MAC falls back to CPU
+#      (rt_trap) and delivers with the new source MAC; restoring re-offloads.
+#
+# Runs ON the switch with two cable loops: R1 <-> P1 (gateway) and R2 <-> P2 (client).
+#
+# Usage: bash l3-hw-contract.sh <r1> <p1> <r2> <p2>
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+R1=${1:-}; P1=${2:-}; R2=${3:-}; P2=${4:-}
+if [ -z "$R1" ] || [ -z "$P1" ] || [ -z "$R2" ] || [ -z "$P2" ]; then
+	echo "Usage: $0 <r1> <p1> <r2> <p2>"
+	echo "  Cable loops required: r1-p1 and r2-p2 (all 4 outside any bridge)"
+	exit 2
+fi
+
+if nft list ruleset 2>/dev/null | grep -q "hook forward"; then
+	echo "ABORT: a firewall forward hook is active (OpenWrt: /etc/init.d/firewall stop)"; exit 1
+fi
+for cmd in ip bridge ping awk tcpdump; do
+	command -v "$cmd" >/dev/null 2>&1 || { echo "ABORT: missing $cmd"; exit 1; }
+done
+# busybox ping takes no intervals below a second and no -b or -M
+ping -V 2>&1 | grep -q iputils || { echo "ABORT: needs ping from iputils"; exit 1; }
+for p in "$R1" "$P1" "$R2" "$P2"; do
+	[ -d "/sys/class/net/$p" ] || { echo "ABORT: interface $p not found"; exit 1; }
+	[ ! -e "/sys/class/net/$p/master" ] || { echo "ABORT: $p is in a bridge"; exit 1; }
+done
+
+N=20
+PASS=0
+FAIL=0
+L3MDEV_V4=0
+L3MDEV_V6=0
+BR=br_l3c
+RMAC=$(cat "/sys/class/net/$R1/address")
+P1MAC=$(cat "/sys/class/net/$P1/address")
+P2MAC=$(cat "/sys/class/net/$P2/address")
+
+check() {
+	local name=$1 ok=$2 detail=$3
+	if [ "$ok" = 1 ]; then
+		PASS=$((PASS + 1)); printf "PASS: %-58s %s\n" "$name" "$detail"
+	else
+		FAIL=$((FAIL + 1)); printf "FAIL: %-58s %s\n" "$name" "$detail"
+	fi
+}
+
+tx_pkts() { cat "/sys/class/net/$1/statistics/tx_packets"; }
+
+# The TTL or hop limit the requests arrive with at the gateway. The one of the replies says nothing about the
+# hardware: the way back to the client is an on-link route, which the CPU routes.
+CAP=$(mktemp); TD=
+cap_start() { ip netns exec l3c_gw tcpdump -l -n -v -Q in -i "$P1" "$1" >"$CAP" 2>/dev/null & TD=$!; sleep 2; }
+cap_ttl() { sleep 1; kill "$TD" 2>/dev/null; wait "$TD" 2>/dev/null; sed -n "s/.*$1 \([0-9]*\).*/\1/p" "$CAP" | sort -u | tr "\n" " " | sed "s/ $//"; }
+
+cleanup() {
+	trap "" INT TERM
+	[ -n "${FWD4:-}" ] && sysctl -qw net.ipv4.ip_forward="$FWD4"
+	[ -n "${FWD6:-}" ] && sysctl -qw net.ipv6.conf.all.forwarding="$FWD6"
+	[ -n "$TD" ] && kill "$TD" 2>/dev/null
+	rm -f "$CAP"
+	ip -4 route del 203.0.113.0/24 2>/dev/null || true
+	ip -4 route del 203.0.113.0/28 2>/dev/null || true
+	ip -6 route del 2001:db8:113::/64 2>/dev/null || true
+	for ns in l3c_gw l3c_cl; do ip netns del "$ns" 2>/dev/null || true; done
+	sleep 1
+	ip link set "$P1" address "$P1MAC" 2>/dev/null || true
+	ip link set "$P2" address "$P2MAC" 2>/dev/null || true
+	ip link del $BR 2>/dev/null || true
+	for p in "$R1" "$R2"; do ip link set "$p" nomaster 2>/dev/null || true; done
+	[ "$L3MDEV_V4" = 1 ] && ip -4 rule add pref 1000 l3mdev 2>/dev/null || true
+	[ "$L3MDEV_V6" = 1 ] && ip -6 rule add pref 1000 l3mdev 2>/dev/null || true
+}
+trap cleanup EXIT
+trap "exit 130" INT TERM
+
+echo "# l3-hw-contract on $R1-$P1 / $R2-$P2 ($(uname -r), $(date '+%F %T'))"
+if [ -z "$(ip -d link show type vrf 2>/dev/null)" ]; then
+	ip -4 rule | grep -q l3mdev && { L3MDEV_V4=1; while ip -4 rule del pref 1000 l3mdev 2>/dev/null; do :; done; }
+	ip -6 rule | grep -q l3mdev && { L3MDEV_V6=1; while ip -6 rule del pref 1000 l3mdev 2>/dev/null; do :; done; }
+fi
+if [ "$(ip -4 rule | grep -c -v -E 'lookup (local|main|default)')" != 0 ]; then
+	echo "ABORT: non-default IPv4 policy rules active (disables L3 offload)"; exit 1
+fi
+FWD4=$(sysctl -n net.ipv4.ip_forward); sysctl -qw net.ipv4.ip_forward=1
+FWD6=$(sysctl -n net.ipv6.conf.all.forwarding); sysctl -qw net.ipv6.conf.all.forwarding=1
+
+# VLAN-aware bridge: VID 10 towards gateway (R1), VID 20 towards client (R2)
+ip link add $BR address "$RMAC" type bridge vlan_filtering 1 vlan_default_pvid 0
+ip link set "$R1" master $BR; ip link set "$R2" master $BR
+# The far ends get an address of their own before anything comes up. With the switch's they would share the IPv6
+# link-local address with the router: whoever loses it is chance, and a router without it finds no client.
+for p in "$P1 02:00:00:00:10:02" "$P2 02:00:00:00:20:02"; do
+	ip link set "${p% *}" down; ip link set "${p% *}" address "${p#* }"
+done
+for p in "$R1" "$P1" "$R2" "$P2" $BR; do ip link set "$p" up; done
+bridge vlan add dev "$R1" vid 10 pvid untagged
+bridge vlan add dev "$R2" vid 20 pvid untagged
+bridge vlan add dev $BR vid 10 self; bridge vlan add dev $BR vid 20 self
+for v in 10 20; do
+	ip link add link $BR name $BR.$v type vlan id $v
+	ip link set $BR.$v up
+done
+ip addr add 198.51.100.1/24 dev $BR.10; ip -6 addr add 2001:db8:10::1/64 dev $BR.10 nodad
+ip addr add 192.0.20.1/24 dev $BR.20;   ip -6 addr add 2001:db8:20::1/64 dev $BR.20 nodad
+
+# Gateway namespace (P1)
+ip netns add l3c_gw; ip link set "$P1" netns l3c_gw
+ip -n l3c_gw link set lo up
+ip -n l3c_gw addr add 203.0.113.1/32 dev lo
+ip -n l3c_gw addr add 203.0.113.20/32 dev lo
+ip -n l3c_gw -6 addr add 2001:db8:113::1/128 dev lo nodad
+ip -n l3c_gw link set "$P1" address 02:00:00:00:10:02
+ip -n l3c_gw link set "$P1" up
+ip -n l3c_gw addr add 198.51.100.2/24 dev "$P1"
+ip -n l3c_gw -6 addr add 2001:db8:10::2/64 dev "$P1" nodad
+ip -n l3c_gw route add default via 198.51.100.1
+ip -n l3c_gw -6 route add default via 2001:db8:10::1
+
+# Client namespace (P2)
+ip netns add l3c_cl; ip link set "$P2" netns l3c_cl
+ip -n l3c_cl link set lo up
+ip -n l3c_cl link set "$P2" address 02:00:00:00:20:02
+ip -n l3c_cl link set "$P2" up
+ip -n l3c_cl addr add 192.0.20.2/24 dev "$P2"
+ip -n l3c_cl -6 addr add 2001:db8:20::2/64 dev "$P2" nodad
+ip -n l3c_cl route add default via 192.0.20.1
+ip -n l3c_cl -6 route add default via 2001:db8:20::1
+
+for i in $(seq 1 15); do
+	[ "$(cat "/sys/class/net/$R1/carrier" 2>/dev/null)$(cat "/sys/class/net/$R2/carrier" 2>/dev/null)" = 11 ] && break
+	sleep 1
+done
+sleep 3
+
+for d in $BR.10 $BR.20; do
+	ip -6 addr show dev $d dadfailed 2>/dev/null | grep -q inet6 && { echo "ABORT: $d lost its IPv6 link-local address to a duplicate"; exit 1; }
+done
+ping -c 2 -W 1 198.51.100.2 >/dev/null || { echo "ABORT: router cannot reach IPv4 gw"; exit 1; }
+ping -6 -c 2 -W 1 2001:db8:10::2 >/dev/null || { echo "ABORT: router cannot reach IPv6 gw"; exit 1; }
+ip netns exec l3c_cl ping -c 2 -W 1 192.0.20.1 >/dev/null || { echo "ABORT: client cannot reach IPv4 router"; exit 1; }
+ip netns exec l3c_cl ping -6 -c 2 -W 1 2001:db8:20::1 >/dev/null || { echo "ABORT: client cannot reach IPv6 router"; exit 1; }
+
+ip route add 203.0.113.0/24 via 198.51.100.2 dev $BR.10
+ip -6 route add 2001:db8:113::/64 via 2001:db8:10::2 dev $BR.10
+sleep 3
+
+# 1. IPv4 HW forwarding (CPU egress tx=0, TTL decremented from 64 to 63)
+cap_start "icmp[icmptype] = icmp-echo and dst 203.0.113.1"
+t0=$(tx_pkts $BR.10)
+out=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 -t 64 203.0.113.1 2>/dev/null)
+t1=$(tx_pkts $BR.10)
+rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
+ttl=$(cap_ttl "ttl"); dt=$((t1 - t0))
+[ "$rx" -ge "$N" ] && [ "$dt" -le 2 ] && [ "$ttl" = 63 ] && ok=1 || ok=0
+check "1. IPv4 HW offload, request arrives with ttl 63" "$ok" "rx=$rx/$N cpu_tx=$dt ttl=${ttl:-none seen}"
+
+# 2. IPv4 TTL=1 trapped to CPU -> Time Exceeded
+out=$(ip netns exec l3c_cl ping -c 5 -i 0.1 -W 1 -t 1 203.0.113.1 2>&1 || true)
+te=$(echo "$out" | grep -ci "Time to live exceeded" || true)
+[ "$te" -ge 3 ] && ok=1 || ok=0
+check "2. IPv4 TTL=1 exception trapped to CPU" "$ok" "time_exceeded=$te/5"
+
+# 3. IPv6 HW forwarding (CPU egress tx=0, Hop Limit decremented)
+cap_start "icmp6 and ip6[40] = 128 and dst 2001:db8:113::1"
+t0=$(tx_pkts $BR.10)
+out=$(ip netns exec l3c_cl ping -6 -c "$N" -i 0.05 -W 1 -t 64 2001:db8:113::1 2>/dev/null)
+t1=$(tx_pkts $BR.10)
+rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
+hl=$(cap_ttl "hlim"); dt=$((t1 - t0))
+[ "$rx" -ge "$N" ] && [ "$dt" -le 2 ] && [ "$hl" = 63 ] && ok=1 || ok=0
+check "3. IPv6 HW offload, request arrives with hop limit 63" "$ok" "rx=$rx/$N cpu_tx=$dt hlim=${hl:-none seen}"
+
+# 4. IPv6 Hop Limit=1 trapped to CPU -> Time Exceeded
+out=$(ip netns exec l3c_cl ping -6 -c 5 -i 0.1 -W 1 -t 1 2001:db8:113::1 2>&1 || true)
+te=$(echo "$out" | grep -ci "Time exceeded" || true)
+[ "$te" -ge 3 ] && ok=1 || ok=0
+check "4. IPv6 Hop Limit=1 exception trapped to CPU" "$ok" "time_exceeded=$te/5"
+
+# 5. GW_MAC_ERR: frame to routed prefix 203.0.113.20 with non-switch DMAC must be L2-bridged
+bridge vlan add dev "$R1" vid 20
+ip -n l3c_gw link add link "$P1" name "$P1.20" type vlan id 20
+ip -n l3c_gw link set "$P1.20" address 02:00:00:00:20:99
+ip -n l3c_gw link set "$P1.20" up
+ip -n l3c_gw addr add 203.0.113.20/24 dev "$P1.20"
+ip -n l3c_cl route add 203.0.113.20/32 dev "$P2"
+ip -n l3c_cl neigh replace 203.0.113.20 lladdr 02:00:00:00:20:99 dev "$P2" nud permanent
+ip -n l3c_gw route add 192.0.20.2/32 dev "$P1.20"
+ip -n l3c_gw neigh replace 192.0.20.2 lladdr 02:00:00:00:20:02 dev "$P1.20" nud permanent
+# The leg itself first, with an address no route covers
+ip -n l3c_gw addr add 192.0.21.3/24 dev "$P1.20"; ip -n l3c_cl addr add 192.0.21.2/24 dev "$P2"
+sleep 2
+leg=1; ip netns exec l3c_cl ping -c 3 -W 1 192.0.21.3 >/dev/null 2>&1 || leg=0
+ip -n l3c_cl addr del 192.0.21.2/24 dev "$P2"
+out=$(ip netns exec l3c_cl ping -c 10 -i 0.05 -W 1 -t 64 203.0.113.20 2>/dev/null)
+rx=$(echo "$out" | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
+ttl=$(echo "$out" | awk '/ttl=/{sub(/.*ttl=/,""); sub(/[^0-9].*/,""); print; exit}')
+# Bridged means TTL=64 (not decremented by router) and all 10 arrive
+if [ "$leg" = 1 ]; then
+	[ "$rx" -ge 10 ] && [ "${ttl:-0}" -eq 64 ] && ok=1 || ok=0
+	check "5. GW_MAC_ERR: non-switch DMAC on routed prefix bridged" "$ok" "rx=$rx/10 ttl=${ttl:-?} (want 64)"
+else
+	echo "SKIP: 5. GW_MAC_ERR: the tagged leg to $P1.20 does not work (standalone ports that filter by VLAN drop it)"
+fi
+ip -n l3c_cl route del 203.0.113.20/32 2>/dev/null || true
+ip -n l3c_gw link del "$P1.20" 2>/dev/null || true
+bridge vlan del dev "$R1" vid 20 2>/dev/null || true
+
+# 6. LPM order: more specific /28 blackhole overrides /24, then deleting /28 restores /24
+ip route add blackhole 203.0.113.0/28
+sleep 2
+rx_bh=$(ip netns exec l3c_cl ping -c 5 -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
+rx_bh=${rx_bh:-0}
+ip route del blackhole 203.0.113.0/28
+sleep 2
+t0=$(tx_pkts $BR.10)
+rx_ok=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
+t1=$(tx_pkts $BR.10)
+rx_ok=${rx_ok:-0}; dt=$((t1 - t0))
+[ "$rx_bh" -eq 0 ] && [ "$rx_ok" -ge "$N" ] && [ "$dt" -le 2 ] && ok=1 || ok=0
+check "6. LPM: /28 blackhole beats /24, delete restores HW /24" "$ok" "bh=$rx_bh/5 restored=$rx_ok/$N cpu_tx=$dt"
+
+# 7. MAC change on egress VLAN upper: traffic still works and follows MAC change cleanly
+ip link set $BR.10 address 02:00:00:00:99:10
+sleep 2
+rx_chg=$(ip netns exec l3c_cl ping -c 10 -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
+rx_chg=${rx_chg:-0}
+ip link set $BR.10 address "$RMAC"
+sleep 3
+t0=$(tx_pkts $BR.10)
+rx_back=$(ip netns exec l3c_cl ping -c "$N" -i 0.05 -W 1 203.0.113.1 2>/dev/null | awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}')
+t1=$(tx_pkts $BR.10)
+rx_back=${rx_back:-0}; dt=$((t1 - t0))
+[ "$rx_chg" -ge 10 ] && [ "$rx_back" -ge "$N" ] && [ "$dt" -le 2 ] && ok=1 || ok=0
+check "7. Egress MAC change fallback + restore to HW offload" "$ok" "chg=$rx_chg/10 back=$rx_back/$N cpu_tx=$dt"
+
+echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -88,6 +88,15 @@ Check these before looking into the driver:
   address on such a port with "port unreachable" and drops what it would forward; a routing test then sees the CPU
   forward nothing and looks like a black hole in the driver. Check for a forward hook (`nft list ruleset | grep
   "hook forward"`) and abort instead of measuring.
+- **A bridge takes the lowest MAC of its ports unless you set one.** A dummy port with a random MAC then decides by
+  chance whether the bridge carries the switch MAC; on families with a single switch MAC a route through the bridge
+  is offloaded in one run and stays with the CPU in the next. Set the bridge's address in the test.
+- **A PIE counter counts matches, not what was forwarded.** A trap in an earlier block wins the decision, and the
+  route row behind it still counts the frame. Count what arrives (echo requests at the gateway), not the rule.
+- **The TX counter of a router device counts both directions.** With client and gateway behind the same bridge, the
+  replies the CPU routes back leave through the device that should stay quiet, and an offloaded route looks like
+  one the CPU routes. Let the gateway stay silent (`net.ipv4.icmp_echo_ignore_all=1`) and count the requests that
+  arrive there. Taking away its route back works only with `rp_filter` off; otherwise it drops the requests too.
 - **Check what a test needs before running it**, not after: every `require_command` in the test and the scripts it
   sources, the tools it calls without checking (`dc`, `bc`), and the kernel parts behind device types and tc actions.
   A missing piece often fails silently: without `ip_gre` both erspan cases of `tc_flower` are red, skip_hw included,
@@ -106,6 +115,11 @@ Check these before looking into the driver:
   0.5-1.0 s per call, stretching the real window to 10.6-11.2 s (+6..11 % fake overshoot while the hardware shaper
   itself is within 0.3 %). Check rates against `/proc/uptime` wall-clock time and hardware port MIBs.
 - A test stopped by a time limit looks like "passed what ran". Check that the last case of the script was reached.
+  A limit on the machine that waits does not stop the test on the switch: the next one then runs beside it on the same
+  ports, and both results are worthless. End the test (its process group) and reboot before the next one.
+- **`bridge_mdb` spends most of its time away from the switch.** "Large scale dump" adds 49152 MDB entries to dummy
+  devices: up to 660 of about 790 s on an RTL8380, 1200 s with lockdep. Delete the `cfg_test_dump` call from
+  `cfg_test()` for driver work, and say so with the result.
 - `mausezahn` (netsniff-ng 0.6.8 and 0.6.9) builds broken VLAN frames with `-Q` on these big-endian CPUs: it copies
   the TCI and the EtherType after the tag byte by byte in memory order, so `-Q 10` goes out as VLAN 2560 and the
   payload as LLC (netsniff-ng issue #225, open since 2020). Every case that sends tagged frames with it is red
@@ -118,6 +132,17 @@ Check these before looking into the driver:
   (`TESTS=`). The 2nd_vlan_push cases do not reset `RET` and inherit a failure from the case before them.
 - To tell the driver from the test, run the red case with veth pairs instead of switch ports: set `NETIF_TYPE=veth`
   and `NETIF_CREATE=yes` in `forwarding.config` (it overrides the environment). Red there too: not the switch.
+- **One test can switch the next one off.** A VRF leaves an `l3mdev` policy rule behind (the kernel adds it with the
+  first VRF and never takes it away), and `rtl_otto` stops offloading routes while such a rule exists. Compare the
+  rules, MAC addresses, masters, devices and namespaces before and after each test, as `tests/run-all.sh` does.
+- **Run a test again after every change to it**, also a change of what it counts: a gateway that does not own the
+  address it is pinged at receives frames but no echo requests, and the test turns from "one too many" to zero.
+- **Run a new test on veth pairs before it sees a switch**, inside `unshare -nm` on any Linux machine (mount a fresh
+  `/sys`, or `/sys/class/net` shows the old namespace). Everything but the check for hardware forwarding has to pass.
+  It finds the mistakes a switch hides or blames on the driver: a capture started through a shell function (`$!` is
+  then the shell around it, `tcpdump` survives the `kill` and the counts grow from case to case), or a reverse path
+  check that drops what the test counts. Ports return from a deleted namespace, veth devices die with it: move them
+  out first.
 - **Narrow a red test down with the test itself first.** A hand-made script that "does the same" (namespaces instead of
   the VRFs the selftests use, other MACs, other order) can pass while the selftest still fails, and then clears
   suspects it never exercised. Reproduce the failure with your script, or vary one thing inside the selftest run.
@@ -163,18 +188,16 @@ Not offloaded yet (driver work, check open PRs first):
   Recheck with a fixed mausezahn before working on router ports.
 - `tc_actions`: on main, `gact ok` (the tc `pass` action) is not offloaded yet.
 
-### Additional Realtek regression tests (`tests/`)
+### Our own tests (`tests/`)
 
-Upstream `net/forwarding` tests assume separate per-port/per-RIF L3 adjacency tables and distinct neighbour MACs,
-so they miss Realtek-specific failure modes on a shared `(MAC, VID)` L2 table. The `tests/` directory holds
-parameterized, family-neutral scripts for those gaps:
-- `tests/bridge-leave-vlan-crash.sh`: leaving a VLAN-unaware bridge with a VLAN upper active.
-- `tests/fdb-cross-db-vlan.sh`: tagged `DSA_DB_PORT` host FDB install/cleanup on `bridge_leave` and cross-DB
-  preservation between `DSA_DB_PORT` and `DSA_DB_BRIDGE`.
-- `tests/nexthop-conflicts.sh`: shared gateway `(MAC, VID)` across standalone routes, static bridge FDBs, and
-  bridge routes.
-- `tests/l3-isolation.sh`: hardware L3 routing across `PORT_ISO_CTRL` boundaries.
-- `tests/qos-ets-qtbf.sh`: root ETS (SP + DWRR) and simultaneous per-queue TBF shaping.
+`tests/` holds tests for what the kernel selftests do not ask on a switch with one shared `(MAC, VID)` table, and faster
+versions of some that they do. `tests/README.md` lists them, what they need and which cases are red for known reasons;
+`tests/run-all.sh` runs them and compares with an earlier run. Rules for new ones:
+- **A case has to be able to fail.** Break what it tests, on purpose, and look at the verdict before you trust a green one.
+- **"Nothing arrives" needs a control in which everything arrives**, and "it arrives" proves nothing where the switch
+  floods anyway.
+- **What has to be left alone has to be looked at in between.** An entry that another step deleted has not aged.
+- Put back only what you changed: your addresses, your rules, the settings as they were.
 
 ## What a build of one subtarget covers
 

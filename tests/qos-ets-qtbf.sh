@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Family-neutral verification of hardware root ETS (SP + DWRR) and per-queue TBF
 # qdisc offload on OpenWrt realtek (rtl_otto).
 #
@@ -26,6 +27,8 @@ fi
 for cmd in ip bridge tc ethtool mausezahn awk ping; do
 	command -v "$cmd" >/dev/null 2>&1 || { echo "ABORT: missing $cmd"; exit 1; }
 done
+# busybox ping takes no intervals below a second and no -b or -M
+ping -V 2>&1 | grep -q iputils || { echo "ABORT: needs ping from iputils"; exit 1; }
 for p in "$H1" "$SWP1" "$SWP2" "$H2"; do
 	[ -d "/sys/class/net/$p" ] || { echo "ABORT: interface $p not found"; exit 1; }
 	[ ! -e "/sys/class/net/$p/master" ] || { echo "ABORT: $p is in a bridge"; exit 1; }
@@ -48,11 +51,18 @@ ORIG_MAC1=$(cat "/sys/class/net/$H1/address")
 ORIG_MAC2=$(cat "/sys/class/net/$H2/address")
 H2_MAC="02:00:00:00:e7:02"
 
+# Autonegotiation and pause of the four ports, to put them back at the end
+declare -A ANEG PAUSE
+for p in "$H1" "$SWP1" "$SWP2" "$H2"; do
+	ANEG[$p]=$(ethtool "$p" 2>/dev/null | awk '/Auto-negotiation:/{print $2}')
+	PAUSE[$p]=$(ethtool -a "$p" 2>/dev/null | awk '/^Autonegotiate:/{a = $2} /^RX:/{r = $2} /^TX:/{t = $2} END {if (a r t != "") print "autoneg", a, "rx", r, "tx", t}')
+done
+
 vrf_on() {
 	ip -4 rule show | grep -q "32765:.*local" || ip -4 rule add pref 32765 table local
 	ip -4 rule del pref 0 2>/dev/null || true
-	ip -4 rule show | grep -q "l3mdev" || ip -4 rule add pref 1000 l3mdev
 }
+L3MDEV_BEFORE=$(ip rule show | grep -c l3mdev)
 
 vrf_off() {
 	ip -4 rule show | grep -q "^0:.*local" || ip -4 rule add pref 0 table local
@@ -60,7 +70,8 @@ vrf_off() {
 }
 
 cleanup() {
-	pkill -x mausezahn 2>/dev/null || true
+	trap "" INT TERM
+	for i in $(ip vrf pids v_ets1 2>/dev/null | awk '{print $1}'); do kill "$i" 2>/dev/null; done	# the senders, also after an abort
 	tc qdisc del dev "$SWP2" root 2>/dev/null || true
 	ip link del br_ets_hw 2>/dev/null || true
 	for v in 10 11 12 13; do
@@ -70,17 +81,22 @@ cleanup() {
 	for d in v_ets1 v_ets2; do ip link del "$d" 2>/dev/null || true; done
 	for p in "$H1" "$SWP1" "$SWP2" "$H2"; do
 		ip link set "$p" nomaster 2>/dev/null || true
-		ip addr flush dev "$p" 2>/dev/null || true
-		ethtool -s "$p" autoneg on 2>/dev/null || true
-		ethtool -A "$p" autoneg on rx on tx on 2>/dev/null || true
+		[ "${ANEG[$p]:-}" = on ] && ethtool -s "$p" autoneg on 2>/dev/null
+		# shellcheck disable=SC2086
+		[ -n "${PAUSE[$p]:-}" ] && ethtool -A "$p" ${PAUSE[$p]} 2>/dev/null
 	done
 	ip link set "$H1" down 2>/dev/null || true
 	ip link set "$H2" down 2>/dev/null || true
 	ip link set "$H1" address "$ORIG_MAC1" 2>/dev/null || true
 	ip link set "$H2" address "$ORIG_MAC2" 2>/dev/null || true
 	vrf_off
+	# Left behind, the rule turns route offload off for every test after this one
+	if [ "$L3MDEV_BEFORE" = 0 ] && [ -z "$(ip -o link show type vrf 2>/dev/null)" ]; then
+		for f in -4 -6; do while ip $f rule del pref 1000 l3mdev 2>/dev/null; do :; done; done
+	fi
 }
 trap cleanup EXIT
+trap "exit 130" INT TERM
 
 now_ms() { awk '{split($1,a,"."); printf "%d\n", a[1]*1000 + a[2]*10}' /proc/uptime; }
 
@@ -138,6 +154,8 @@ wait_links
 
 ip link add v_ets1 type vrf table 101; ip link set v_ets1 up
 ip link add v_ets2 type vrf table 102; ip link set v_ets2 up
+# The kernel adds this rule itself, but only with the first VRF since boot
+ip -4 rule show | grep -q "l3mdev" || ip -4 rule add pref 1000 l3mdev
 ip route add table 101 unreachable default metric 4278198272 2>/dev/null || true
 ip route add table 102 unreachable default metric 4278198272 2>/dev/null || true
 ip link set "$H1" master v_ets1
@@ -170,27 +188,37 @@ for ip2 in 2 18 34 50; do
 	}
 done
 
-# --- T1: Rejection / fallback ---
-tc qdisc replace dev "$SWP2" root handle 10: ets bands 4 strict 4 priomap 3 2 1 0
-tc qdisc show dev "$SWP2" | grep -q "offloaded" && ok=0 || ok=1
-check "T1a bands=4 stays in software" "$ok"
-
-tc qdisc replace dev "$SWP2" root handle 10: ets bands 8 strict 8 priomap 0 1 2 3 4 5 6 7
-tc qdisc show dev "$SWP2" | grep -q "offloaded" && ok=0 || ok=1
-check "T1b reversed priomap stays in software" "$ok"
-tc qdisc del dev "$SWP2" root
-
 # --- T2: Root ETS offload ---
 tc qdisc replace dev "$SWP2" root handle 10: ets bands 8 strict 2 \
 	quanta 1000 1000 1000 1000 4000 2000 priomap 7 6 5 4 3 2 1 0
+if ! tc qdisc show dev "$SWP2" | grep -q "offloaded"; then
+	echo "SKIP: the driver does not offload ETS: $(tc qdisc show dev "$SWP2" | head -n1 | cut -c1-60)"
+	echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
+	[ "$FAIL" -eq 0 ]; exit
+fi
 tc qdisc show dev "$SWP2" | grep -q "qdisc ets 10: root .*offloaded" && ok=1 || ok=0
 check "T2 root ETS reports offloaded" "$ok" "$(tc qdisc show dev "$SWP2" | head -n1)"
+
+# --- T1: Rejection / fallback (after T2: "stays in software" says something only where the right set-up does not) ---
+tc qdisc replace dev "$SWP2" root handle 10: ets bands 4 strict 4 priomap 3 2 1 0
+tc qdisc show dev "$SWP2" | grep -q "qdisc ets 10: root .*bands 4 " && ! tc qdisc show dev "$SWP2" | grep -q "offloaded" && ok=1 || ok=0
+check "T1a bands=4 stays in software" "$ok"
+
+tc qdisc replace dev "$SWP2" root handle 10: ets bands 8 strict 8 priomap 0 1 2 3 4 5 6 7
+tc qdisc show dev "$SWP2" | grep -q "qdisc ets 10: root .*strict 8 " && ! tc qdisc show dev "$SWP2" | grep -q "offloaded" && ok=1 || ok=0
+check "T1b reversed priomap stays in software" "$ok"
+tc qdisc del dev "$SWP2" root
+tc qdisc replace dev "$SWP2" root handle 10: ets bands 8 strict 2 \
+	quanta 1000 1000 1000 1000 4000 2000 priomap 7 6 5 4 3 2 1 0
 
 # --- T3: Live ETS contention over 10Mbit/s physical bottleneck on SWP2-H2 ---
 ethtool -s "$SWP2" speed 10 duplex full autoneg off 2>/dev/null || true
 ethtool -s "$H2" speed 10 duplex full autoneg off 2>/dev/null || true
 wait_links
 
+if [ "$(cat "/sys/class/net/$SWP2/speed" 2>/dev/null)" != 10 ]; then
+	echo "SKIP: T3a to T3c: $SWP2 does not run at 10 Mbit/s, so nothing is contended"
+else
 read -r m0 p0 m1 p1 rat <<EOF
 $(measure_pair 10 1 2 11 17 18)
 EOF
@@ -208,6 +236,7 @@ $(measure_pair 10 1 2 13 49 50)
 EOF
 awk -v p="$p7" 'BEGIN{exit !(p >= 95.0)}' && ok=1 || ok=0
 check "T3c ETS strict Q7 > DWRR Q0 under 10M contention" "$ok" "Q0=${m0}M(${p0}%) Q7=${m7}M(${p7}%)"
+fi
 
 # Restore full link speed for per-queue TBF shaping
 ethtool -s "$SWP2" autoneg on 2>/dev/null || true

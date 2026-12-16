@@ -1,0 +1,185 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Runs the tests of this directory one after the other on the switch and prints one table.
+#
+# Usage: bash run-all.sh [-o <dir>] [-b <dir>] [-l <seconds>] [-t "<test> ..."] [-f <free port>] <r1> <p1> [<r2> <p2> [<r3> <p3>]]
+#   <r> <p>   the two ends of a cable loop; one to three loops. Tests that need more are skipped.
+#   -f <port> one more switch port, for the cases that need another bridge port; no cable needed (default: <r3>)
+#   -t        only these tests (names without .sh)
+#   -o        where the logs go (default /tmp/realtek-tests)
+#   -b <dir>  the logs of an earlier run, say without your patch: list every case and every single check that changed
+#   -l        time limit for one test (default 900)
+#
+# Copy the whole directory to the switch, stop the firewall (/etc/init.d/firewall stop) and start this right
+# after a cold boot: the first test wants VLAN table entries that nothing has written yet. All ports have to be
+# outside any bridge.
+#
+# Columns: PASS, FAIL, SKIP and NOTE are the lines a test printed. "kernel" counts warnings, oopses and the like in
+# the kernel log while it ran ("?": the log was overwritten, nothing is known). "left" is what it did not put back:
+# port MAC addresses, masters, network devices, namespaces, policy rules, addresses, qdiscs, forwarding. Result: ok,
+# FAIL (a case failed), ABORT (the test could not run or gave no verdict), TIME (limit), KERNEL, LEFT, or SKIP.
+# The exit code is 0 only if nothing but ok and SKIP is in the table.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+OUT=/tmp/realtek-tests; ONLY=; FREE=; BASE=; LIMIT=900
+while getopts "o:b:l:t:f:" o; do
+	case $o in
+	o) OUT=$OPTARG ;;
+	b) BASE=$OPTARG ;;
+	l) LIMIT=$OPTARG ;;
+	t) ONLY=$OPTARG ;;
+	f) FREE=$OPTARG ;;
+	*) sed -n '5,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ] || [ $# -gt 6 ]; then sed -n '5,12s/^# \{0,1\}//p' "$0"; exit 2; fi
+LOOPS=$(($# / 2))
+R1=$1; P1=$2; R2=${3:-}; P2=${4:-}; R3=${5:-}; P3=${6:-}
+FREE=${FREE:-$R3}
+DIR=$(cd "$(dirname "$0")" && pwd)
+for p in "$@" $FREE; do
+	[ -d "/sys/class/net/$p" ] || { echo "ABORT: interface $p not found"; exit 1; }
+	[ ! -e "/sys/class/net/$p/master" ] || { echo "ABORT: $p is in a bridge"; exit 1; }
+done
+if nft list ruleset 2>/dev/null | grep -q "hook forward"; then
+	echo "ABORT: a firewall forward hook is active (OpenWrt: /etc/init.d/firewall stop)"; exit 1
+fi
+mkdir -p "$OUT" || exit 1
+[ -z "$BASE" ] || [ "$(cd "$BASE" 2>/dev/null && pwd)" != "$(cd "$OUT" && pwd)" ] || { echo "ABORT: -b and -o are the same directory"; exit 1; }
+[ -z "$BASE" ] || [ -d "$BASE" ] || { echo "ABORT: no directory $BASE"; exit 1; }
+
+# The cables first: a missing one otherwise shows up as a different failure in every test
+for p in "$@"; do ip link set "$p" up; done
+for i in $(seq 1 15); do
+	nolink=
+	for p in "$@"; do [ "$(cat "/sys/class/net/$p/carrier" 2>/dev/null)" = 1 ] || nolink="$nolink $p"; done
+	[ -z "$nolink" ] && break
+	sleep 1
+done
+[ -z "$nolink" ] || { echo "ABORT: no link on$nolink"; exit 1; }
+
+# <test> <loops needed> <arguments>; l3-standalone-vlan-routing first, see above
+list() {
+	echo "l3-standalone-vlan-routing 1 $R1 $P1"
+	echo "bridge-leave-vlan-crash 1 $R1"
+	echo "fdb-cross-db-vlan 1 $R1 $P1"
+	echo "bridge-basics 2 $R1 $P1 $R2 $P2"
+	echo "bridge-multicast 2 $R1 $P1 $R2 $P2"
+	echo "port-separation 2 $R1 $P1 $R2 $P2"
+	echo "host-delivery 1 $R1 $P1"
+	echo "bridge-unaware-isolation 2 $R1 $P1 $R2 $P2"
+	echo "bridge-qinq 2 $R1 $P1 $R2 $P2"
+	echo "l3-hw-contract 2 $R1 $P1 $R2 $P2"
+	echo "l3-vlan-separation 2 $R1 $P1 $R2 $P2"
+	echo "l3-bridge-vid 2 $R1 $P1 $R2 $P2 $FREE"
+	echo "nexthop-conflicts 2 $R1 $P1 $R2 $P2 $FREE"
+	echo "l3-isolation 2 $R1 $P1 $R2 $P2"
+	echo "tc-vs-l3 2 $R1 $P1 $R2 $P2"
+	echo "qos-ets-qtbf 2 $P1 $R1 $R2 $P2"
+	echo "two-bridges 3 $R1 $P1 $R2 $P2 $R3 $P3"
+	echo "l3-gateway-move 3 $R1 $P1 $R2 $P2 $R3 $P3"
+	echo "lag-hw 3 $R1 $P1 $R2 $P2 $R3 $P3"
+}
+
+# What a test has to leave as it was. Not the link state: tests bring ports up and may leave them so.
+state() {
+	local d
+	for d in /sys/class/net/*; do
+		[ -e "$d/address" ] || continue	# bonding_masters is a file
+		echo "dev ${d##*/} mac=$(cat "$d/address") master=$(basename "$(readlink "$d/master" 2>/dev/null)" 2>/dev/null)"
+	done
+	ip netns list 2>/dev/null | awk '{print "netns " $1}'
+	for d in -4 -6; do ip $d rule 2>/dev/null | sed "s/^/rule $d /"; done
+	tc qdisc show 2>/dev/null | awk '/ root |clsact|ingress/ && $2 !~ /^(noqueue|noop|mq|fq_codel|pfifo_fast)$/ {print "qdisc " $2 " " $5}'
+	ip -o addr show 2>/dev/null | awk '!/ fe80:/ {print "addr " $2 " " $4}'
+	for d in ipv4/ip_forward ipv6/conf/all/forwarding ipv4/conf/all/rp_filter; do
+		echo "sysctl $d=$(cat /proc/sys/net/$d 2>/dev/null)"
+	done
+}
+KBAD='WARNING:|BUG:|Oops|Call Trace|refcount|use-after-free|possible (circular|recursive)|inconsistent lock state|blocked for more than|rcu.*stall|unregister_netdevice: waiting'
+
+echo "# run-all on $* ${FREE:+free $FREE }($(uname -r), $(sed -n 's/^DISTRIB_REVISION=//p' /etc/openwrt_release 2>/dev/null | tr -d "'\""), $(date '+%F %T'))"
+grep -m1 -E "^(system type|machine)" /proc/cpuinfo 2>/dev/null | sed 's/^/# /'
+printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" test PASS FAIL SKIP NOTE kernel left sec result
+# Lockdep checks nothing more after its first report. 1: it is active, 0: it has switched itself off, empty: not built in
+lockdep() { awk '/debug_locks:/ {print $2}' /proc/lockdep_stats 2>/dev/null; }
+ld=$(lockdep); [ "$ld" = 0 ] && echo "NOTE: lockdep is off since an earlier report: reboot if you want it to check locking"
+bad=0
+list >"$OUT/list"
+for t in $ONLY; do grep -q "^$t " "$OUT/list" || { echo "ABORT: no test $t"; exit 2; }; done
+# Ctrl-C: the test runs in the background, which makes it deaf to the key; it cleans up when told to end
+pid=
+trap '[ -n "$pid" ] && { kill -TERM "$pid"; wait "$pid"; } 2>/dev/null; echo; echo "interrupted"; exit 130' INT TERM
+while read -r t need args <&3; do
+	if [ -n "$ONLY" ]; then case " $ONLY " in *" $t "*) ;; *) continue ;; esac; fi
+	if [ "$need" -gt "$LOOPS" ] || [ ! -f "$DIR/$t.sh" ]; then
+		[ -f "$DIR/$t.sh" ] && why="needs $need loops" || why="no $t.sh here"
+		printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" "$t" - - - - - - - "SKIP ($why)"
+		continue
+	fi
+	log=$OUT/$t.txt
+	state | sort >"$OUT/before"
+	mark="run-all: $t $$ $(date +%s)"
+	echo "$mark" >/dev/kmsg 2>/dev/null
+	s=$(date +%s)
+	# shellcheck disable=SC2086
+	bash "$DIR/$t.sh" $args >"$log" 2>&1 </dev/null & pid=$!
+	late=
+	while kill -0 "$pid" 2>/dev/null; do
+		if [ $(($(date +%s) - s)) -ge "$LIMIT" ]; then late=1; kill -TERM "$pid" 2>/dev/null; break; fi
+		sleep 1
+	done
+	wait "$pid"; rc=$?; pid=
+	s=$(($(date +%s) - s))
+	sleep 1
+	dmesg | awk -v m="$mark" 'seen {print} index($0, m) {seen = 1}' >"$OUT/$t.dmesg"
+	k=$(grep -c -E "$KBAD" "$OUT/$t.dmesg"); dmesg | grep -q -F "$mark" || k="?"
+	state | sort >"$OUT/after"
+	diff "$OUT/before" "$OUT/after" | grep '^[<>]' >"$OUT/$t.left"; l=$(wc -l <"$OUT/$t.left")
+	pass=$(grep -c '^PASS' "$log"); fail=$(grep -c '^FAIL' "$log")
+	skip=$(grep -c '^SKIP' "$log"); note=$(grep -c '^NOTE' "$log")
+	res=ok
+	[ "$pass" -eq 0 ] && [ "$skip" -gt 0 ] && res="SKIP ($(grep -m1 '^SKIP' "$log" | cut -c7-70))"
+	[ "$l" -gt 0 ] && res=LEFT
+	# neither an error code without a FAIL line nor a script that ended early or said nothing is a pass
+	{ [ "$rc" -ne 0 ] || [ $((pass + fail + skip)) -eq 0 ]; } && res=ABORT
+	[ "$fail" -gt 0 ] && res=FAIL
+	grep -q '^ABORT' "$log" && res="ABORT ($(grep -m1 '^ABORT' "$log" | cut -c8-70))"
+	[ -n "$late" ] && res="TIME, $res"
+	[ "$k" != 0 ] && [ "$k" != "?" ] && res="KERNEL, $res"
+	case $res in ok|SKIP*) ;; *) bad=$((bad + 1)) ;; esac
+	[ "$ld" = 1 ] && [ "$(lockdep)" = 0 ] && { ld=0; res="$res, lockdep off from here on"; }
+	printf "%-28s %5s %5s %5s %5s %7s %5s %5s  %s\n" "$t" "$pass" "$fail" "$skip" "$note" "$k" "$l" "$s" "$res"
+done 3<"$OUT/list"
+
+echo
+for f in "$OUT"/*.txt; do
+	[ "$f" -nt "$OUT/list" ] || continue	# of an earlier run
+	t=$(basename "$f" .txt)
+	# the single checks of a red case stand below it, with a dash
+	awk '/^(FAIL|ABORT)/ {p = 1; print; next} /^      - / {if (p) print; next} {p = 0}' "$f" | sed "s/^/$t: /"
+	grep -E "$KBAD" "$OUT/$t.dmesg" 2>/dev/null | head -5 | sed "s/^/$t: kernel: /"
+	sed "s/^</$t: was /; s/^>/$t: now /" "$OUT/$t.left" 2>/dev/null
+done
+if [ -n "$BASE" ]; then
+	# The name of a case is what stands in the first 50 columns after the verdict; measured values follow later. Below
+	# a red case stand its failed checks, one per line. They are compared too: a case that was red before can break more.
+	cases() {
+		awk '/^(PASS|FAIL): / {n = substr($0, 7, 50); sub(/ +$/, "", n); print n "|" substr($0, 1, 4); next}
+			/^      - / {t = substr($0, 9); sub(/arrived [0-9]+ times/, "arrived several times", t); print n " > " t "|FAIL"}' "$1"
+	}
+	echo "changed against $BASE:"
+	for f in "$OUT"/*.txt; do
+		t=$(basename "$f" .txt)
+		[ "$f" -nt "$OUT/list" ] && [ -f "$BASE/$t.txt" ] || continue
+		{ cases "$BASE/$t.txt" | sed 's/^/a|/'; cases "$f" | sed 's/^/b|/'; } |
+			awk -F"|" -v t="$t" '$1 == "a" {a[$2] = $3} $1 == "b" {b[$2] = $3} {if (!($2 in s)) {s[$2]; o[++n] = $2}}
+				END {for (i = 1; i <= n; i++) {c = o[i]; e = (c ~ / > /) ? "ok" : "-"; x = (c in a) ? a[c] : e; y = (c in b) ? b[c] : e; if (x != y) print "  " t ": " c ": " x " -> " y}}'
+	done >"$OUT/changed"
+	[ -s "$OUT/changed" ] && cat "$OUT/changed" || echo "  nothing"
+fi
+rm -f "${OUT:?}/list" "${OUT:?}/before" "${OUT:?}/after"
+echo "logs: $OUT; $bad test(s) not ok"
+[ "$bad" -eq 0 ]

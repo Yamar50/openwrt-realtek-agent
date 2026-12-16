@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Reproducer for the DSA bridge_leave crash with a VLAN upper on a VLAN-unaware
 # bridge port (br_vlan_get_info() NULL deref in dsa_port_reset_vlan_filtering()).
 # Runs on the switch on a single free port (no cable required).
@@ -13,11 +14,13 @@ P=${1:-}
 BR=br_crash_test
 
 cleanup() {
+	trap "" INT TERM
 	ip link set "$P" nomaster 2>/dev/null || true
 	ip link del "$P.100" 2>/dev/null || true
 	ip link del "$BR" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap "exit 130" INT TERM
 
 echo "# bridge-leave-vlan-crash on $P ($(uname -r), $(date '+%F %T'))"
 ip link set "$P" up

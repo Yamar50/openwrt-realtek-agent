@@ -43,7 +43,17 @@ features, one solution for all SoC families, small reviewable PRs.
   not what was meant: read them back, as a moved or reused entry may still hold its previous owner's rule, and an
   empty higher-priority entry lets frames reach a lower one (a shorter prefix). If the fallback is exactly the state
   that was asked for, report success, or the caller restores the old state; and let the read-back accept the
-  driver's own fallback, or removal takes it for someone else's entry and leaves it behind.
+  driver's own fallback, or removal takes it for someone else's entry and leaves it behind. Rewriting a list of allow
+  rules that ends in a trap: put the trap into the first entry, write the trap at its new place and the rules after
+  the first, and replace the first entry last, so that no step lets more through than the list before or after.
+- **Hardware must not route more than Linux does.** A route rule that matches only the destination routes any frame
+  to the router MAC, also from a VLAN the bridge only bridges (no VLAN upper, or the bridge itself no member) or with
+  a tag no VLAN device stands for; a host there gets past the VLAN separation. Check both what has to be routed and
+  what must not be (`tests/l3-vlan-separation.sh`). RTL930x matches router MACs with a VID mask, RTL83xx needs PIE
+  rules before the route rows.
+- **Know which events reach the driver, and when.** DSA passes no change of only the flags of a bridge's own VLANs (a
+  new PVID, untagged) on to the driver; a switchdev blocking notifier sees it. Notifiers come before the bridge or
+  the core has completed the change: queue a work that takes RTNL and read the state there, not in the notifier.
 - **A change that removes a writer must name who writes now.** Dropping a core callback or flag (e.g.
   `ds->needs_standalone_vlan_filtering`, after which DSA no longer calls `port_vlan_add()` for VLAN uppers of
   standalone ports) also drops every table field that path wrote. List the fields, and check that setup initialises
@@ -103,7 +113,10 @@ features, one solution for all SoC families, small reviewable PRs.
 2. **Check what others already did.** See `references/upstream-check.md`. Many people work on this target at the same
    time; a quick search saves a duplicate PR.
 3. **Find the kernel selftest** that covers the area and run it on plain main before you change anything (section 3).
-   No selftest: build your own measurement so that it could become one.
+   No selftest: write your own and add it to `tests/` of this skill, not only to a private scripts folder: ports as
+   arguments, prerequisites checked up front, every case a PASS/FAIL line with the numbers behind it, cleanup on
+   exit, and a line in `tests/README.md`. A probe that found a bug or proves a fix (a review finding, a cold-boot
+   case, an interaction between two series) is exactly what the next contributor needs; port it once it settled.
 
 ## 3. Testing
 
@@ -166,6 +179,9 @@ Details and a briefing template: `references/device-and-agents.md`.
 - **At most two or three open PRs per person, from one area.** Nothing new until the open ones are done.
 - **Review by a different model before you push** (diff, commit text and the list of what was not tested; no own
   reasoning in the prompt). People here mostly use the same assistant, so a fresh session of it shares its blind spots.
+  Reviews that see only the latest change miss what the parts do together: have one reviewer read the whole PR, or
+  all stacked PRs together, before the last push. Check every finding against the code and a measurement; reviewers
+  also repeat points they were already shown to be wrong about.
   The prompt of the `openwrt-ai` review bot is public (`openwrt/actions-shared-workflows`,
   `llm-review-prompts/llm-pr-review.md`, rules in `.github/llm-review-rules.md`); run your diff through it first.
 - **Every commit builds on its own** and passes checkpatch. Keep every non-URL line in commit messages and trailers
