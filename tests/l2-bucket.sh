@@ -22,12 +22,13 @@
 #   5  a port in no bridge gets the frames for more addresses of its own (macvlans) than there is room for, the CAM being full
 #   6  such a port comes up, and gets its frames, when there is no room for its own address
 #   7  once the addresses are gone, it treats unknown addresses as before
-#   8  after a flush the switch holds none of them
+#   8  the same when another port has entered the addresses there was no room for
+#   9  after a flush the switch holds none of them
 #
 # Usage: bash l2-bucket.sh <r1> <p1> <r2> <p2>
 #   COUNT=<n>     addresses, up to 110 (default 80: bucket, a CAM of 64 and some more)
 #   FAMILY=838x   or 839x, 930x, 931x, if /proc/cpuinfo does not tell
-#   NOHW=1        no switch underneath (reference run on veth pairs): 2 and 8 ask the bridge instead
+#   NOHW=1        no switch underneath (reference run on veth pairs): 2 and 9 ask the bridge instead
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -227,12 +228,27 @@ after=$(stray)
 [ "$before" = "$after" ] && ok=1 || ok=0
 check "7. unknown addresses are treated as before" $ok "to the CPU: before=$before after=$after"
 
+# Again two addresses of P2 without room. Two others go, and P1 enters the two: in the table they serve both ports
+for i in $(seq 0 $((WAYS + 1))); do
+	ip -n l2b_b link add mv$i link "$P2" address "$(own "$i")" type macvlan mode private && ip -n l2b_b link set mv$i up
+done
+sleep 1; short=$(stray)
+for i in 0 1; do ip -n l2b_b link del mv$i; done
+for i in $WAYS $((WAYS + 1)); do
+	ip -n l2b_a link add mv$i link "$P1" address "$(own "$i")" type macvlan mode private && ip -n l2b_a link set mv$i up
+done
+sleep 1; after=$(stray); n=0
+for i in $WAYS $((WAYS + 1)); do [ "$(heard "$(own "$i")")" -ge 1 ] && n=$((n + 1)); done
+[ "$before" = "$after" ] && [ $n -eq 2 ] && ok=1 || ok=0
+check "8. the same once another port has entered the missing ones" $ok "to the CPU: before=$before missing=$short after=$after, got=$n/2"
+for i in $(seq 0 $((WAYS + 1))); do ip -n l2b_a link del mv$i 2>/dev/null; ip -n l2b_b link del mv$i 2>/dev/null; done
+
 # DSA flushes a port when it stops learning
 bridge link set dev "$R1" learning off; bridge link set dev "$R2" learning off; sleep 2
 [ -n "${NOHW:-}" ] && bridge fdb flush dev $BR 2>/dev/null
 h=$(($(held "$R1") + $(held "$R2")))
 [ "$h" -eq 0 ] && ok=1 || ok=0
-check "8. gone after a flush" $ok "left=$h"
+check "9. gone after a flush" $ok "left=$h"
 
 [ -s "$T/failed" ] && { echo "ABORT: $(wc -l <"$T/failed") frames were not sent, the result above does not count"; FAIL=$((FAIL + 1)); }
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"

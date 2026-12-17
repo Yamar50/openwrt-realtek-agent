@@ -11,7 +11,7 @@
 - `dsa_fdb_present_in_other_db()` compares only within one `db.type`. Where VIDs share L2 keys across `DSA_DB_PORT` and
   `DSA_DB_BRIDGE`, check both before you remove a CPU port entry.
 - **Look up what the core does when your callback fails.** With unicast filtering DSA does not bring a port up whose
-  address `port_fdb_add()` refuses. Accept it if the port can trap unknown addresses instead (`l2-bucket.sh` 5 to 7).
+  address `port_fdb_add()` refuses. Accept it if the port can trap unknown addresses instead (`l2-bucket.sh` 5 to 8).
 - `port_bridge_join()`: `-EOPNOTSUPP` leaves the bridge in software, any other error fails the enslavement.
 - Entries of a bridge database without a VID (the bridge's address, host and MDB entries) are not replayed when
   `vlan_filtering` changes. A driver that keeps them in a VID of its own keeps that VID as long as the bridge exists.
@@ -43,6 +43,8 @@
 - **List everybody who writes from what the driver remembers**: works, moves, flag reports. The kernel may have moved
   on. The handler of the event that makes it wrong ends the wait before any early return, or the work looks the
   neighbour up again (`l3-write-failure.sh`, `l3-gateway-gone.sh`).
+- Where ports share an entry, remember what is missing per entry with a port mask, not as a counter per port: the success of
+  one port ends the wait of all.
 - **Mark the old state as gone before the write that may fail**, or the next event places it again.
 
 ## References
@@ -74,6 +76,16 @@
   layout with a script, not by eye.
 - The same bit name can mean something else on another chip: RTL838x tells `KEEP_FORMAT` from `KEEP_CONTENT`; the one
   `ITAG_KEEP` bit of the others freezes the VID and breaks routing on standalone ports.
+
+## Packet buffer of RTL838x
+
+- 2048 pages of 256 bytes for all ports. By default a port that is too slow for its traffic fills about 800. Then the switch
+  reports congestion, and every queue of every port loses what exceeds its threshold (`FC_Q_EGR_DROP_THR`, 36 pages): bursts in
+  a strict queue, and bursts to other ports.
+- `FC_P_EGR_DROP_CTRL` 0xcff applies the threshold of a port at all times, 0xff (the SDK) only under congestion. Four threshold
+  sets, chosen per port; the first word of a set holds queues 7 and 6.
+- A small limit costs TCP: one stream from 1 Gbit/s to 100 Mbit/s fell from 70 to 53 Mbit/s with 96 pages, to 64 with 255.
+- `FC_GLB_PAGE_CNT`, `FC_P_EGR_PAGE_CNT` and `FC_PQ_EGR_PAGE_CNT*` show the pages in use.
 
 ## C details reviewers and compilers catch
 

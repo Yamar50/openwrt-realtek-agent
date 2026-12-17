@@ -17,7 +17,7 @@ Cases passed:
 | `eth-tx-reclaim` | 1/3 | 2/3 |
 | `fdb-cross-db-vlan` | 4/6 | 6/6 |
 | `host-delivery` | 20/32 | 21/32 |
-| `l2-bucket` | 7/8 | 8/8 |
+| `l2-bucket` | 7/8** | 9/9 |
 | `l3-bridge-vid` | 0/1 | 8/8 |
 | `l3-gateway-gone` | 3/4 | 4/4 |
 | `l3-gateway-move` | 2/2 | 2/2 |
@@ -37,6 +37,8 @@ Cases passed:
 | `two-bridges` | 2/6 | 4/6 |
 
 \* With `l3-write-failure.diff`, in a kernel of its own; not tried on main.
+
+\*\* Case 8 is newer than the run on main.
 
 `bridge-leave-vlan-crash` was left out on main, where it reboots the switch. `qos-ets-qtbf` needs a driver that offloads ETS; on
 main it stops earlier, at tagged frames on a standalone port. Neither driver offloads police or a root tbf, so of `tc-rate` only

@@ -40,7 +40,7 @@ without arguments a script prints its usage.
 | `two-bridges.sh` | 3 | Two bridges with a host of the same MAC address each, also after the twin has spoken; VLAN-unaware, VLAN-aware with different and with the same VLAN |
 | `bridge-leave-vlan-crash.sh` | `<port>` | Leaving a VLAN-unaware bridge while a VLAN upper exists does not crash the kernel |
 | `fdb-cross-db-vlan.sh` | `<port> <port>` | Tagged host entries of a port and of its bridge: none left over, none removed for the other |
-| `l2-bucket.sh` | 2 | More addresses in one bucket of the L2 table than it and the CAM take: all get their frames, move and are flushed |
+| `l2-bucket.sh` | 2 | More addresses in one bucket of the L2 table than it and the CAM take: all get their frames, move and are flushed; the same for the addresses of standalone ports |
 | `l3-hw-contract.sh` | 2 | IPv4 and IPv6 routed by the switch: TTL, Time Exceeded, frames for another MAC address are bridged, longest prefix in any order |
 | `l3-standalone-vlan-routing.sh` | 1 | Routing between VLAN uppers of one standalone port, received tagged. First after a cold boot |
 | `l3-vlan-separation.sh` | 2 | Routing only from VLANs Linux routes, also while VLANs, uppers and the PVID change |

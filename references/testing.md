@@ -94,7 +94,9 @@ TEST lines, not rc, and grep the logs for "command not found", "Unknown device t
   `ethtool -K <host port> hw-tc-offload off`.
 - **The CPU is a weak sender:** mausezahn on an RTL8380 sends about 1250 frames/s of 1000 bytes, or 33 Mbit/s with
   8000-byte frames. The rates of `tc_police`, `sch_tbf_root`, `sch_ets` and `sch_red` are out of reach; lower them and
-  say so. A test of a limit has to offer clearly more than the limit, or it measures the sender.
+  say so. A test of a limit has to offer clearly more than the limit, or it measures the sender. Several senders take turns
+  on the one core, so each sends in bursts; one process with a schedule for all streams does not.
+- "No loss" proves nothing until a control shows that the queue fills at all.
 - Tests that divide by a fixed `sleep` read 6 to 11 % too much, because `tc | jq` takes 0.5 to 1 s under load. Use
   `/proc/uptime` and the port MIB.
 
