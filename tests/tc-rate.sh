@@ -74,12 +74,13 @@ rx() { ip netns exec tcr_2 cat "/sys/class/net/$1/statistics/rx_packets"; }	# <t
 up() { awk '{print int($1 * 100)}' /proc/uptime; }
 load() {	# <destination>: for SEC seconds; sets FPS, frames per second that arrive at tcr_a, and OTH, the same at tcr_b
 	local a b t
-	a=$(rx tcr_a); b=$(rx tcr_b); t=$(up)
 	ip netns exec tcr_1 mausezahn "$H1" -q -c 0 "$(echo "${1//:/}${M1//:/}$BODY" | sed 's/../&:/g; s/:$//')" >/dev/null 2>"$T/mz" & MZ=$!
+	sleep 1	# past the first burst, and counted before the sender stops: the buffer of the switch drains afterwards
+	a=$(rx tcr_a); b=$(rx tcr_b); t=$(up)
 	sleep $SEC
-	kill $MZ 2>/dev/null; wait $MZ 2>/dev/null
-	t=$(($(up) - t)); sleep 1
-	FPS=$((($(rx tcr_a) - a) * 100 / t)); OTH=$((($(rx tcr_b) - b) * 100 / t))
+	a=$(($(rx tcr_a) - a)); b=$(($(rx tcr_b) - b)); t=$(($(up) - t))
+	kill $MZ 2>/dev/null; wait $MZ 2>/dev/null; sleep 1
+	FPS=$((a * 100 / t)); OTH=$((b * 100 / t))
 }
 kbit() { echo $(($1 * 1046 * 8 / 1000)); }	# <frames per second>: 1042 bytes and the FCS
 near() { [ "$1" -ge $(($2 * 70 / 100)) ] && [ "$1" -le $(($2 * 130 / 100)) ]; }	# <measured> <limit>

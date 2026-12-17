@@ -140,7 +140,7 @@ sleep 3
 for n in 100 101; do bridge fdb add $M2 dev "$S2" master static vlan $n; done; bridge fdb add $M2 dev "$S2" master static vlan 1
 
 CASE="K. none (control)"; yes; yes type=86dd; yes type=0806; yes type=88b5; yes proto=6; yes proto=1
-CASE="K. none, tagged (control)"; yes tag=0064; yes tag=0001
+CASE="K. none, tagged (control)"; yes tag=0064; yes tag=0001; yes tag=a000
 
 key "protocol ip" ip -- -- type=86dd
 key "protocol ipv6" ipv6 -- type=86dd -- type=0800
@@ -171,6 +171,9 @@ key "vlan_id" 802.1Q vlan_id 100 -- tag=0064 -- tag=0065
 key "vlan_prio" 802.1Q vlan_prio 5 -- tag=a064 -- tag=6064
 key "vlan_id and prio" 802.1Q vlan_id 100 vlan_prio 5 -- tag=a064 -- tag=a065
 key "vlan_id, not untagged" 802.1Q vlan_id 1 -- tag=0001 --
+key "vlan_id, not a priority tag" 802.1Q vlan_id 1 -- tag=0001 -- tag=a000
+key "vlan_id 0, a priority tag" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
+key "vlan_prio of a priority tag" 802.1Q vlan_prio 5 -- tag=a000 -- tag=6000
 key "five keys, one off" ip src_mac $M1 dst_mac $M2 src_ip 192.0.2.1 ip_proto udp dst_port 2000 -- -- dport=2001
 key "indev" all indev "$S1" src_mac $M1 -- -- src=02:00:00:00:0c:11
 

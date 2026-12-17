@@ -1,7 +1,7 @@
 # RTL838x
 
-RTL8380M (D-Link DGS-1210-10P), OpenWrt main b46cd5b9d, 2026-12-16, three loops. Most of what is red on main is fixed by
-openwrt#27421, so the second column is main with that pull request, on the same day.
+RTL8380M (D-Link DGS-1210-10P), OpenWrt main b46cd5b9d, 2026-12-17, three loops, connected to nothing but a PC. Most of what is
+red on main is fixed by openwrt#27421, so the second column is main with that pull request, in the same night.
 
 ## `run-all.sh`
 
@@ -9,35 +9,38 @@ Cases passed:
 
 | Test | main | with openwrt#27421 |
 |---|---|---|
-| `bridge-basics` | 10/17 | 12/17 |
+| `bridge-basics` | 10/17 | 11/17 |
 | `bridge-leave-vlan-crash` | crash | 1/1 |
 | `bridge-multicast` | 2/10 | 9/10 |
 | `bridge-qinq` | 7/10 | 10/10 |
 | `bridge-unaware-isolation` | 2/4 | 4/4 |
+| `eth-tx-reclaim` | 1/3 | 2/3 |
 | `fdb-cross-db-vlan` | 4/6 | 6/6 |
 | `host-delivery` | 20/32 | 21/32 |
-| `l2-bucket` | 4/5 | 5/5 |
+| `l2-bucket` | 7/8 | 8/8 |
 | `l3-bridge-vid` | 0/1 | 8/8 |
-| `l3-gateway-gone` | 3/4* | 4/4 |
+| `l3-gateway-gone` | 3/4 | 4/4 |
 | `l3-gateway-move` | 2/2 | 2/2 |
 | `l3-hw-contract` | 6/6 | 7/7 |
 | `l3-ipv6-src-route` | 3/3 | 3/3 |
 | `l3-isolation` | 1/4 | 4/4 |
 | `l3-standalone-vlan-routing` | 1/2 | 2/2 |
 | `l3-vlan-separation` | 13/13 | 13/13 |
-| `l3-write-failure` | skipped | skipped |
+| `l3-write-failure` | skipped* | 16/16* |
 | `lag-hw` | 14/15 | 15/15 |
 | `nexthop-conflicts` | 5/9 | 9/9 |
 | `port-separation` | 7/9 | 9/9 |
 | `qos-ets-qtbf` | abort | skipped |
+| `tc-flower` | 27/32 | 29/32 |
+| `tc-rate` | 2/2 | 2/2 |
 | `tc-vs-l3` | 10/12 | 10/12 |
 | `two-bridges` | 2/6 | 4/6 |
 
-\* Case 3 asked for more than it should and was red. It is counted here by its present rule, from the same log: 20 of 20 pings
-arrived.
+\* With `l3-write-failure.diff`, in a kernel of its own; not tried on main.
 
-`bridge-leave-vlan-crash` was left out on main, where it reboots the switch. `l3-write-failure` needs a test kernel, and
-`qos-ets-qtbf` a driver that offloads ETS; on main it stops earlier, at tagged frames on a standalone port.
+`bridge-leave-vlan-crash` was left out on main, where it reboots the switch. `qos-ets-qtbf` needs a driver that offloads ETS; on
+main it stops earlier, at tagged frames on a standalone port. Neither driver offloads police or a root tbf, so of `tc-rate` only
+the controls ran, and of `tc-flower` the DSCP, VLAN priority, `indev` and `pass` cases stay in software.
 
 ## Why
 
@@ -52,7 +55,8 @@ Red on main, green with openwrt#27421:
 | `two-bridges` 1, 5 | one FDB for all VLAN-unaware bridges |
 | `l3-bridge-vid` | routes through a VLAN-unaware bridge stay with the CPU |
 | `l3-gateway-gone` 2 | a route whose gateway the switch has not learnt waits for the next update of the neighbour |
-| `l2-bucket` 4 | not looked at yet |
+| `l2-bucket` 4 | the far end is a standalone port and finds the static entry of the bridge, as both use one FDB |
+| `tc-flower` tagged control, `vlan_id` | standalone ports drop tagged frames |
 
 Red with openwrt#27421 as well:
 
@@ -60,6 +64,9 @@ Red with openwrt#27421 as well:
 |---|---|---|
 | `bridge-basics` U3, A3 | the flood flags of a port are ignored | openwrt#27387 |
 | `bridge-basics` U2, A2, L3 | an entry added from outside, or a locked one, does not move with its host | openwrt#27365 |
+| `bridge-basics` L1 | a locked port forwards frames from an address known on another port, or from that of the bridge | openwrt#27365 |
+| `eth-tx-reclaim` 2, 3 | `rteth` frees sent frames only when it receives something or needs the place in the ring. 3 depends on what else arrives: more than 30 s on main, 1 s in the other run | |
+| `tc-flower` `vlan_id` against untagged frames and priority tags | a rule with a VLAN ID also matches the PVID of frames without one | |
 | `tc-vs-l3` 9, 10 | rules are placed in the order they were added, not by `pref` | |
 | `two-bridges` 3, 4 | one FDB per VID: VLAN-aware bridges with the same VID share it | |
 | `host-delivery` 3a, 4a, 5a, 7a, 8a "second", 3b to 8b | macvlan on a bridge and a promiscuous bridge do not reach the hardware | |
