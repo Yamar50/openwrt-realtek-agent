@@ -66,7 +66,7 @@ csum() {	# <header in hex>: the IPv4 header checksum
 }
 A6=20010db8000100000000000000000001; B6=20010db8000200000000000000000002	# IPv6 source and destination
 frame() {	# [<key>=<value> ...]: a frame in hex, IPv4 UDP unless told otherwise
-	local dst=$M2 src=$M1 tag= type=0800 tos=0 proto=17 sip=192.0.2.1 dip=198.51.100.2 sport=1000 dport=2000
+	local dst=$M2 src=$M1 stag= tag= type=0800 tos=0 proto=17 sip=192.0.2.1 dip=198.51.100.2 sport=1000 dport=2000
 	local s6=$A6 d6=$B6 l4 mark hdr out "$@"
 	ID=$((ID + 1)); mark=f10e5a5a$(hex 2 $ID)
 	case $proto in
@@ -84,7 +84,7 @@ frame() {	# [<key>=<value> ...]: a frame in hex, IPv4 UDP unless told otherwise
 	0806) out=0001080006040001${src//:/}$(ip4hex "$sip")000000000000$(ip4hex "$dip") ;;
 	*) out=00010002000300040005 ;;
 	esac
-	out=${dst//:/}${src//:/}${tag:+8100$tag}$type$out${mark}000000000000
+	out=${dst//:/}${src//:/}${stag:+88a8$stag}${tag:+8100$tag}$type$out${mark}000000000000
 	# at least 60 bytes, or the padding comes before the number
 	echo "$out" | sed 's/../&:/g; s/:$//'
 }
@@ -141,6 +141,7 @@ for n in 100 101; do bridge fdb add $M2 dev "$S2" master static vlan $n; done; b
 
 CASE="K. none (control)"; yes; yes type=86dd; yes type=0806; yes type=88b5; yes proto=6; yes proto=1
 CASE="K. none, tagged (control)"; yes tag=0064; yes tag=0001; yes tag=a000
+CASE="K. none, two tags (control)"; yes stag=0005 tag=0064
 
 key "protocol ip" ip -- -- type=86dd
 key "protocol ipv6" ipv6 -- type=86dd -- type=0800
@@ -172,6 +173,7 @@ key "vlan_prio" 802.1Q vlan_prio 5 -- tag=a064 -- tag=6064
 key "vlan_id and prio" 802.1Q vlan_id 100 vlan_prio 5 -- tag=a064 -- tag=a065
 key "vlan_id, not untagged" 802.1Q vlan_id 1 -- tag=0001 --
 key "vlan_id, not a priority tag" 802.1Q vlan_id 1 -- tag=0001 -- tag=a000
+key "vlan_id, not inside an S-tag" 802.1Q vlan_id 100 -- tag=0064 -- stag=0005 tag=0064
 key "vlan_id 0, a priority tag" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
 key "vlan_prio of a priority tag" 802.1Q vlan_prio 5 -- tag=a000 -- tag=6000
 key "five keys, one off" ip src_mac $M1 dst_mac $M2 src_ip 192.0.2.1 ip_proto udp dst_port 2000 -- -- dport=2001

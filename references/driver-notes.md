@@ -15,6 +15,9 @@
 - `port_bridge_join()`: `-EOPNOTSUPP` leaves the bridge in software, any other error fails the enslavement.
 - Entries of a bridge database without a VID (the bridge's address, host and MDB entries) are not replayed when
   `vlan_filtering` changes. A driver that keeps them in a VID of its own keeps that VID as long as the bridge exists.
+- Flower rules come from nft as well (`flags offload`). tc sends a VID with a full mask, nft with any (`vlan id and 0xffe == 0`).
+- A macvlan on the bridge can share its address with a station on a port (VRRP). A static entry for the CPU port takes the
+  frames away from that station (`tests/bridge-vrrp.sh`).
 
 ## Writing hardware state
 

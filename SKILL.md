@@ -33,7 +33,8 @@ Aims: hardening and refactoring before new features, one solution for all SoC fa
   callbacks in the configuration of the module, never `if (family)`.
 - **Use what exists:** DSA, switchdev, tc, devlink, ethtool, and what the sister chips do. Mainline drivers are the
   template; name the one you followed in the PR.
-- **No false promises to the kernel:** refuse what the hardware cannot do exactly.
+- **No false promises to the kernel:** refuse what the hardware cannot do exactly. Go by what the interface allows, not by
+  what the usual tool sends.
 - **No needless layers, comments or checks.** Names: `otto_` for files and types, `otto_dsa_*` in the DSA driver,
   `rteth_*` in the ethernet driver, families as `_838x_`, or `_83xx_` for two of them.
 - **Walk through orders and error paths:** delete after move, failed replace, full tables, insertion order, and the

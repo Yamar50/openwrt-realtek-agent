@@ -8,7 +8,7 @@
 # switch depends on (STP, LLDP, 802.1X, with their real EtherTypes: chips tell
 # them apart from other frames to the same addresses).
 #
-# Runs ON the switch with one cable loop: S <-> H. Eight set-ups, four checks each:
+# Runs ON the switch with one cable loop: S <-> H. Eight set-ups, five checks each:
 #   1 the port alone                     5 VLAN upper of a port in a VLAN-unaware bridge
 #   2 VLAN upper of the port             6 VLAN upper of a port in a VLAN-aware bridge
 #   3 VLAN-unaware bridge                7 VLAN upper of a VLAN-unaware bridge
@@ -17,6 +17,7 @@
 #   b  an unknown unicast address while it is promiscuous
 #   c  multicast, IPv4 and IPv6: a joined group; any group while promiscuous or allmulticast
 #   d  STP, LLDP, 802.1X and PTP on the port itself
+#   e  the second address follows a change, and the switch forgets it with its device
 # "others" counts frames the CPU got although nobody asked for them (unknown unicast and multicast, 2 and 4 sent): not
 # an error, but load.
 #
@@ -48,6 +49,7 @@ HMAC=02:00:00:00:a1:01
 BMAC=02:00:00:00:b0:01	# the bridge's own, not that of the port
 SMAC=02:00:00:00:b0:05	# the port's own: a switch knows its one base address everywhere, any other has to be entered
 SECOND=02:00:00:00:b0:02
+THIRD=02:00:00:00:b0:03
 UNKNOWN=02:00:00:00:b0:11
 PROMISC=02:00:00:00:b0:12
 OLD=$(cat "/sys/class/net/$H/address"); OLDS=$(cat "/sys/class/net/$S/address")
@@ -66,6 +68,7 @@ cleanup() {
 	trap "" INT TERM
 	for i in $TDS; do kill "$i" 2>/dev/null; done
 	[ -n "${BH:-}" ] && ip route del blackhole 192.0.2.2/32 2>/dev/null
+	ip -n hd_h link set "$H" netns 1 2>/dev/null	# a namespace may outlive its deletion by a while, and the port with it
 	ip netns del hd_h 2>/dev/null || true
 	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
 		[ -d "/sys/class/net/$H" ] && break
@@ -134,7 +137,13 @@ run() {	# <number> <receiving device> <sending device> <name>
 	ip link set "$rcv" promisc off; ip link set "$rcv" allmulticast on; sleep 1
 	mc 6
 	sleep 1
-	ip link set "$rcv" allmulticast off
+	ip link set "$rcv" allmulticast off; sleep 1
+	# The second address changes, and then goes with its device: only the first two of these four frames may arrive
+	ip link set hd_mv address $THIRD; sleep 1
+	uc $THIRD; uc $SECOND
+	ip link del hd_mv; sleep 1
+	uc $THIRD
+	sleep 1
 	for i in $TDS; do kill "$i" 2>/dev/null; wait "$i" 2>/dev/null; done
 	TDS=
 	check "${n}a. $name: addresses" rcv own="$own/0x0800" own-once-it-has-sent="$own/0x88b5" second=$SECOND broadcast=ff:ff:ff:ff:ff:ff
@@ -143,7 +152,16 @@ run() {	# <number> <receiving device> <sending device> <name>
 		promisc4=01:00:5e:01:02:05 promisc6=33:33:01:02:03:05 allmulti4=01:00:5e:01:02:06 allmulti6=33:33:01:02:03:06
 	check "${n}d. $name: protocols on $S" port stp=01:80:c2:00:00:00 lldp=01:80:c2:00:00:0e \
 		802.1x=01:80:c2:00:00:03 ptp=01:1b:19:00:00:00
-	local u m
+	local u m s t
+	# Counted on the port: a bridge would drop by itself what the switch still sends to the CPU
+	u=$(got port $UNKNOWN); s=$(got port $SECOND); t=$(got port $THIRD)
+	if [ "$u" -gt 0 ]; then
+		echo "NOTE: $n. unknown unicast reaches the CPU as well: that says nothing about an address that is gone"
+	elif [ "$t" = 2 ] && [ "$s" -le 2 ]; then
+		PASS=$((PASS + 1)); printf "PASS: %-58s %s\n" "${n}e. $name: second address changed, gone" "2/2, then 0"
+	else
+		FAIL=$((FAIL + 1)); printf "FAIL: %-58s %s\n" "${n}e. $name: second address changed, gone" "new one $t (want 2), old one $s (at most 2)"
+	fi
 	u=$(got rcv $UNKNOWN); m=$(($(got rcv 01:00:5e:01:02:04) + $(got rcv 33:33:01:02:03:04)))
 	echo "      others: unicast=$u/2 multicast=$m/4"
 	[ "$m" -gt 0 ] && echo "NOTE: $n. unknown groups reach the CPU as well: that says nothing about joining, \"joined\" and \"ptp\" would arrive without it"

@@ -38,6 +38,7 @@ without arguments a script prints its usage.
 | `bridge-qinq.sh` | 2 | 802.1ad: S-tag pushed and popped, C-tag left alone, no leaks between S-VLANs, the port back on an 802.1Q bridge |
 | `bridge-unaware-isolation.sh` | 2 | Two VLAN-unaware bridges learn the same MAC address separately, keep 802.1Q tags, and `bridge fdb` shows no VID of the driver |
 | `two-bridges.sh` | 3 | Two bridges with a host of the same MAC address each, also after the twin has spoken; VLAN-unaware, VLAN-aware with different and with the same VLAN |
+| `bridge-vrrp.sh` | 2 | VRRP with a virtual MAC address: this switch and another router on the bridge take turns, without and with VLAN filtering |
 | `bridge-leave-vlan-crash.sh` | `<port>` | Leaving a VLAN-unaware bridge while a VLAN upper exists does not crash the kernel |
 | `fdb-cross-db-vlan.sh` | `<port> <port>` | Tagged host entries of a port and of its bridge: none left over, none removed for the other |
 | `l2-bucket.sh` | 2 | More addresses in one bucket of the L2 table than it and the CAM take: all get their frames, move and are flushed; the same for the addresses of standalone ports |

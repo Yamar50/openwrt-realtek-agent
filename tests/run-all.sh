@@ -76,6 +76,7 @@ list() {
 	echo "port-separation 2 $R1 $P1 $R2 $P2"
 	echo "l2-bucket 2 $R1 $P1 $R2 $P2"
 	echo "host-delivery 1 $R1 $P1"
+	echo "bridge-vrrp 2 $R1 $P1 $R2 $P2"
 	echo "bridge-unaware-isolation 2 $R1 $P1 $R2 $P2"
 	echo "bridge-qinq 2 $R1 $P1 $R2 $P2"
 	echo "l3-hw-contract 2 $R1 $P1 $R2 $P2"
