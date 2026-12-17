@@ -7,7 +7,7 @@
 # direction is checked by itself: what the CPU sends on the VLAN, and the hop limit the packets arrive with.
 #
 # Proposed by Yamar50 in https://github.com/ehb/openwrt-realtek-agent/issues/5, for openwrt/openwrt#27611. Without that
-# change the CPU forwards, and all cases but 1, 6 and 7 fail.
+# change the CPU forwards, and all cases but 1, 6, 7 and 8 fail.
 #
 # Runs ON the switch with two cable loops: R1 <-> P1 (host A, VLAN 10) and R2 <-> P2 (host B, VLAN 20).
 #
@@ -59,7 +59,8 @@ check() {	# <name> <ok> <detail>
 cleanup() {
 	trap "" INT TERM
 	for i in $TDS; do kill "$i" 2>/dev/null; done
-	for ns in l3h_a l3h_b; do ip netns del $ns 2>/dev/null || true; done
+	ip -n l3h_c link del l3h_c30 2>/dev/null || true
+	for ns in l3h_c l3h_a l3h_b; do ip netns del $ns 2>/dev/null || true; done
 	for _ in 1 2 3 4 5 6 7 8 9 10; do	# until the ports are back from the namespaces
 		[ -d "/sys/class/net/$P1" ] && [ -d "/sys/class/net/$P2" ] && break
 		sleep 1
@@ -193,6 +194,43 @@ ip -6 route del $A/128 dev $BR.10 $LOW; ip -6 route del $B/128 dev $BR.20 $LOW; 
 measure $A
 [ "$rx" -ge "$N" ] && { [ "$BYCPU" = 0 ] || { [ "$toA" -ge "$N" ] && [ "$toB" -ge "$N" ]; }; } && ok=1 || ok=0
 check "7. host routes deleted: forwarded as in the beginning" "$ok" "rx=$rx/$N cpu_tx=$toA/$toB"
+
+# 8. The switch has room for some router MAC addresses (16 on RTL83xx, 64 on RTL93xx). With all of them taken it cannot
+# forward out of one more device. A host route there has to send the frames to the CPU: a shorter prefix in hardware
+# would take them to another router. Found by plappermaul in the review of openwrt/openwrt#27611.
+C=2001:db8:66::2	# host C, VLAN 30 on P2
+bridge vlan add dev "$R2" vid 30; bridge vlan add dev $BR vid 30 self; bridge vlan add dev $BR vid 1001-1070 self
+ip netns add l3h_c; ip -n l3h_b link add link "$P2" name l3h_c30 type vlan id 30; ip -n l3h_b link set l3h_c30 netns l3h_c
+ip -n l3h_c link set lo up; ip -n l3h_c link set l3h_c30 up
+ip -n l3h_c -6 addr add 2001:db8:30::2/64 dev l3h_c30 nodad; ip -n l3h_c -6 addr add $C/128 dev l3h_c30 nodad
+ip -n l3h_c -6 route add default via 2001:db8:30::1
+ip -6 route add 2001:db8:66::/48 via $A dev $BR.10; sleep 2
+for i in $(seq 1 70); do
+	x=$(printf %02x "$i")
+	printf "link add link %s name l3h_f%s address 02:00:00:00:f0:%s type vlan id %s\n" $BR "$i" "$x" $((1000 + i))
+	printf "link set l3h_f%s addrgenmode none\nlink set l3h_f%s up\naddr add 2001:db8:f0%s::1/64 dev l3h_f%s nodad\n" "$i" "$i" "$x" "$i"
+done >"$T/batch"
+ip -batch "$T/batch" 2>"$T/err" || { echo "ABORT: $(head -1 "$T/err")"; exit 1; }
+sleep 5
+ip link add link $BR name $BR.30 address 02:00:00:00:f1:30 type vlan id 30; ip link set $BR.30 up
+ip -6 addr add 2001:db8:30::1/64 dev $BR.30 nodad
+full() {	# <name> [via <gateway>]
+	local name=$1 f wrong ok
+	shift
+	ip -6 route replace $C/128 "$@" dev $BR.30 $LOW; sleep 3
+	ping -6 -c 2 -W 1 $C >/dev/null || { echo "ABORT: the router cannot reach $C"; exit 1; }
+	f=$(ip -6 route show $C/128 | grep -o "rt_[a-z_]*" | tr "\n" " ")
+	ip netns exec l3h_a tcpdump -l -n -i "$P1" -Q in "icmp6 and dst $C" >"$T/a" 2>/dev/null & TDS=$!
+	sleep 2
+	rx=$(ip netns exec l3h_b ping -6 -c "$N" -i 0.05 -W 1 $C 2>/dev/null |
+		awk -F', ' '/received/{gsub(/[^0-9]/,"",$2); print $2}'); rx=${rx:-0}
+	sleep 1; kill "$TDS" 2>/dev/null; wait "$TDS" 2>/dev/null; TDS=
+	wrong=$(grep -c "$C" "$T/a")
+	[ "$rx" -ge "$N" ] && [ "$wrong" = 0 ] && ok=1 || ok=0
+	check "$name" "$ok" "rx=$rx/$N, $wrong to the wrong router, ${f:-no flag}"
+}
+full "8a. no router MAC address left: host route to C"
+full "8b. no router MAC address left: C through a gateway" via 2001:db8:30::2
 
 echo "SUMMARY: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
