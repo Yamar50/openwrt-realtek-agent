@@ -176,6 +176,13 @@ key "vlan_id, not a priority tag" 802.1Q vlan_id 1 -- tag=0001 -- tag=a000
 key "vlan_id, not inside an S-tag" 802.1Q vlan_id 100 -- tag=0064 -- stag=0005 tag=0064
 key "vlan_id 0, a priority tag" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
 key "vlan_prio of a priority tag" 802.1Q vlan_prio 5 -- tag=a000 -- tag=6000
+# Without VLAN filtering a switch may put all frames into a VID of its own. The rule still means the tag in the frame.
+ip link set $BR type bridge vlan_filtering 0; sleep 1
+CASE="K. none, VLAN-unaware (control)"; yes; yes tag=0064
+key "vlan_id, VLAN-unaware" 802.1Q vlan_id 100 -- tag=0064 -- tag=0065
+key "vlan_id, not untagged, VLAN-unaware" 802.1Q vlan_id 1 -- tag=0001 --
+key "vlan_id 0, VLAN-unaware" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
+ip link set $BR type bridge vlan_filtering 1; sleep 1
 key "five keys, one off" ip src_mac $M1 dst_mac $M2 src_ip 192.0.2.1 ip_proto udp dst_port 2000 -- -- dport=2001
 key "indev" all indev "$S1" src_mac $M1 -- -- src=02:00:00:00:0c:11
 
