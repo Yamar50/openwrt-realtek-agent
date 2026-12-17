@@ -8,6 +8,8 @@
 # the sender never learns why they vanish. It shows where the networks differ: jumbo frames on one side, a tunnel or a
 # provider VLAN on the other. Once the MTU is back, the switch has to forward again, without anyone touching the route.
 #
+# On RTL838x with main of December 2026 cases 2a to 2c, 4a to 4c and 6 fail: the driver does not look at the MTU.
+#
 # Path MTU exceptions are not tested: Linux does not use them for forwarding by default (ip_forward_use_pmtu).
 #
 # Runs ON the switch with two cable loops: R1 <-> P1 (gateway, VLAN 10) and R2 <-> P2 (client, VLAN 20).
@@ -72,7 +74,7 @@ trap cleanup EXIT
 trap "exit 130" INT TERM
 
 # <destination> <packet size> <dont|probe> [<MTU>]: the client pings. "dont" allows fragments, "probe" sets DF and does not mind
-# what it learnt before. Sets rx (answers), big (packets over $SMALL that reached the gateway), told (the router named the
+# what it learnt before. Sets rx (answers), big (packets over the limit that reached the gateway), told (the router named the
 # right MTU), cpu (what the CPU sent towards the gateway)
 pings() {
 	local hdr=28 out a b
@@ -83,7 +85,12 @@ pings() {
 	told=$(echo "$out" | grep -ci "mtu *= *${4:-$SMALL}")
 	cpu=$(($(cat "/sys/class/net/$BR.10/statistics/tx_packets") - a)); big=$(($(big_seen) - b))
 }
-# Large packets that came in at the gateway, counted there by two rules
+# Packets over <bytes> that come in at the gateway, counted there by the length field of the IP header
+over() {
+	ip netns exec l3m_gw tc filter del dev "$P1" ingress 2>/dev/null
+	ip netns exec l3m_gw tc filter add dev "$P1" ingress protocol ip pref 1 basic match "cmp(u16 at 2 layer network gt $1)" action pass &&
+	ip netns exec l3m_gw tc filter add dev "$P1" ingress protocol ipv6 pref 2 basic match "cmp(u16 at 4 layer network gt $(($1 - 40)))" action pass
+}
 big_seen() { ip netns exec l3m_gw tc -s filter show dev "$P1" ingress 2>/dev/null | awk '/Sent/{n += $4} END{print n + 0}'; }
 by() { [ "$cpu" -le $MAXCPU ] && echo "by the switch" || echo "by the CPU"; }
 routes() { ip route replace $NET4 via $GW4 dev $BR.10 ${1:-}; ip -6 route replace $NET6 via $GW6 dev $BR.10 ${2:-}; sleep 2; }
@@ -146,13 +153,8 @@ host() {	# <namespace> <port> <IPv4> <IPv4 router> <IPv6> <IPv6 router>
 host l3m_gw "$P1" $GW4 198.51.100.1 $GW6 2001:db8:10::1
 host l3m_cl "$P2" 192.0.20.2 192.0.20.1 2001:db8:20::2 2001:db8:20::1
 ip -n l3m_gw addr add $DST4/32 dev lo; ip -n l3m_gw -6 addr add $DST6/128 dev lo nodad
-# Everything over the small MTU, by the length field of the IP header: 1401 to 1535, then 1536 and more
 ip netns exec l3m_gw tc qdisc add dev "$P1" clsact || { echo "ABORT: no clsact (kmod-sched)"; exit 1; }
-ip netns exec l3m_gw tc filter add dev "$P1" ingress protocol ip pref 1 flower dst_ip $DST4 ip_flags nofrag action pass 2>/dev/null
-ip netns exec l3m_gw tc filter del dev "$P1" ingress 2>/dev/null
-ip netns exec l3m_gw tc filter add dev "$P1" ingress protocol ip pref 1 basic match "cmp(u16 at 2 layer network gt $SMALL)" action pass ||
-	{ echo "ABORT: no basic filter with cmp (kmod-sched, em_cmp)"; exit 1; }
-ip netns exec l3m_gw tc filter add dev "$P1" ingress protocol ipv6 pref 2 basic match "cmp(u16 at 4 layer network gt $((SMALL - 40)))" action pass
+over $SMALL || { echo "ABORT: no basic filter with cmp (kmod-sched, em_cmp)"; exit 1; }
 
 for _ in $(seq 1 15); do
 	[ "$(cat "/sys/class/net/$R1/carrier" 2>/dev/null)$(cat "/sys/class/net/$R2/carrier" 2>/dev/null)" = 11 ] && break
@@ -180,7 +182,7 @@ full_mtu 5 "the route without an MTU again"
 # The usual place for this: jumbo frames in one network, 1500 in the other
 if ip link set "$R2" mtu $JUMBO 2>/dev/null && ip link set $BR mtu $JUMBO 2>/dev/null && ip link set $BR.20 mtu $JUMBO 2>/dev/null &&
    ip -n l3m_cl link set "$P2" mtu $JUMBO 2>/dev/null; then
-	ip link set $BR.10 mtu 1500
+	ip link set $BR.10 mtu 1500; over 1500
 	for _ in $(seq 1 15); do [ "$(cat "/sys/class/net/$R2/carrier")" = 1 ] && break; sleep 1; done; sleep 3
 	pings 192.0.20.1 4000 probe 1500
 	if [ "$rx" != $N ]; then
@@ -193,8 +195,8 @@ if ip link set "$R2" mtu $JUMBO 2>/dev/null && ip link set $BR mtu $JUMBO 2>/dev
 		[ "$rx" = 0 ] && [ "$big" = 0 ] && [ "$told" -ge 1 ] && ok=1 || ok=0
 		check "6b. from MTU $JUMBO to 1500: IPv6 is refused" "$ok" "answers $rx, too large at the gateway $big, told $told times"
 		pings $DST4 4000 dont 1500
-		[ "$rx" = $N ] && ok=1 || ok=0
-		check "6c. from MTU $JUMBO to 1500: IPv4 without DF is fragmented" "$ok" "answers $rx/$N"
+		[ "$rx" = $N ] && [ "$big" = 0 ] && ok=1 || ok=0
+		check "6c. from MTU $JUMBO to 1500: IPv4 without DF is fragmented" "$ok" "answers $rx/$N, too large at the gateway $big"
 	fi
 else
 	echo "NOTE: 6. the ports take no MTU of $JUMBO"
