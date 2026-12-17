@@ -225,16 +225,18 @@ EOF
 awk -v r="$rat" 'BEGIN{exit !(r >= 1.75 && r <= 2.25)}' && ok=1 || ok=0
 check "T3a ETS DWRR Q1:Q0 = 2:1 under 10M contention" "$ok" "Q0=${m0}M(${p0}%) Q1=${m1}M(${p1}%) ratio=$rat"
 
+# Not 100 %: the two senders take turns on the CPU, and where one pauses longer than its queue lasts, the other gets a share.
+# Losses in the strict queue show as 70 to 80 %.
 read -r m6 p6 m7 p7 rat <<EOF
 $(measure_pair 12 33 34 13 49 50)
 EOF
-awk -v p="$p7" 'BEGIN{exit !(p >= 95.0)}' && ok=1 || ok=0
+awk -v p="$p7" 'BEGIN{exit !(p >= 90.0)}' && ok=1 || ok=0
 check "T3b ETS strict Q7 > Q6 under 10M contention" "$ok" "Q6=${m6}M(${p6}%) Q7=${m7}M(${p7}%)"
 
 read -r m0 p0 m7 p7 rat <<EOF
 $(measure_pair 10 1 2 13 49 50)
 EOF
-awk -v p="$p7" 'BEGIN{exit !(p >= 95.0)}' && ok=1 || ok=0
+awk -v p="$p7" 'BEGIN{exit !(p >= 90.0)}' && ok=1 || ok=0
 check "T3c ETS strict Q7 > DWRR Q0 under 10M contention" "$ok" "Q0=${m0}M(${p0}%) Q7=${m7}M(${p7}%)"
 fi
 

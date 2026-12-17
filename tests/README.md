@@ -56,6 +56,7 @@ without arguments a script prints its usage.
 | `tc-flower.sh` | 2 | Every key of a tc flower rule matches what it says and nothing else; pass, trap, mirror and the counter |
 | `tc-rate.sh` | 2 | Police on a port, for one address and for broadcasts, and a root tbf: the rate, and that others are not limited |
 | `lag-hw.sh` | 3 | Bond of the first two loops: both members used, hash policies, failover, joining and leaving, routing |
+| `port-congestion.sh` | 3 | Bursts to one port arrive while another port gets twice what it can send |
 | `qos-ets-qtbf.sh` | `<h1> <swp1> <swp2> <h2>` | Root ETS (strict and weighted), TBF per queue, refused set-ups stay in software |
 
 What the switch has to do may not be done by the CPU: that is a failure. `NOHW=1` accepts it, and then the tests pass on veth

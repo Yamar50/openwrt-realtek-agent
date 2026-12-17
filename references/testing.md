@@ -74,6 +74,8 @@ TEST lines, not rc, and grep the logs for "command not found", "Unknown device t
   answers nothing (`dot1dTpPortInDiscards`).
 
 **State left behind**
+- **The switch can stay at a 10 s ageing time** after the kernel selftests, whatever later bridges ask for (DSA bug, fixed in
+  net-next in late 2026). Learnt addresses vanish during a test and their frames are flooded. Use static entries, or reboot.
 - A left `smcrouted` breaks `router` (multicast MAC mismatch): `pkill -x smcrouted` between tests.
 - The kernel adds the `l3mdev` rule with the first VRF and never removes it. While it exists `rtl_otto` offloads no
   routes; without it later VRF tests fail (`ip -4/-6 rule add pref 1000 l3mdev`). Remove it when no VRF is left.
@@ -96,7 +98,8 @@ TEST lines, not rc, and grep the logs for "command not found", "Unknown device t
   8000-byte frames. The rates of `tc_police`, `sch_tbf_root`, `sch_ets` and `sch_red` are out of reach; lower them and
   say so. A test of a limit has to offer clearly more than the limit, or it measures the sender. Several senders take turns
   on the one core, so each sends in bursts; one process with a schedule for all streams does not.
-- "No loss" proves nothing until a control shows that the queue fills at all.
+- "No loss" proves nothing until a control shows that the queue fills at all, and more frames than sent are no success either:
+  count both ways. Bursts at a fixed interval can keep step with the congestion (30 ms on RTL838x): make the gaps uneven.
 - Tests that divide by a fixed `sleep` read 6 to 11 % too much, because `tc | jq` takes 0.5 to 1 s under load. Use
   `/proc/uptime` and the port MIB.
 

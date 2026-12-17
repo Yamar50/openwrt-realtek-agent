@@ -81,9 +81,10 @@
 
 - 2048 pages of 256 bytes for all ports. By default a port that is too slow for its traffic fills about 800. Then the switch
   reports congestion, and every queue of every port loses what exceeds its threshold (`FC_Q_EGR_DROP_THR`, 36 pages): bursts in
-  a strict queue, and bursts to other ports.
+  a strict queue, and bursts to other ports (`port-congestion.sh`: 48 % of bursts of 20 frames).
 - `FC_P_EGR_DROP_CTRL` 0xcff applies the threshold of a port at all times, 0xff (the SDK) only under congestion. Four threshold
-  sets, chosen per port; the first word of a set holds queues 7 and 6.
+  sets, chosen per port; the first word of a set holds queues 7 and 6. The driver has the CPU port drop at all times, so a
+  change of set 0 reaches it as well.
 - A small limit costs TCP: one stream from 1 Gbit/s to 100 Mbit/s fell from 70 to 53 Mbit/s with 96 pages, to 64 with 255.
 - `FC_GLB_PAGE_CNT`, `FC_P_EGR_PAGE_CNT` and `FC_PQ_EGR_PAGE_CNT*` show the pages in use.
 
