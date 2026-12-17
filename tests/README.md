@@ -42,6 +42,7 @@ without arguments a script prints its usage.
 | `fdb-cross-db-vlan.sh` | `<port> <port>` | Tagged host entries of a port and of its bridge: none left over, none removed for the other |
 | `l2-bucket.sh` | 2 | More addresses in one bucket of the L2 table than it and the CAM take: all get their frames, move and are flushed; the same for the addresses of standalone ports |
 | `l3-hw-contract.sh` | 2 | IPv4 and IPv6 routed by the switch: TTL, Time Exceeded, frames for another MAC address are bridged, longest prefix in any order |
+| `l3-ipv6-host-route.sh` | 2 | IPv6 host routes to a device, without a gateway: forwarded by the switch in both directions, and nothing left once deleted |
 | `l3-standalone-vlan-routing.sh` | 1 | Routing between VLAN uppers of one standalone port, received tagged. First after a cold boot |
 | `l3-vlan-separation.sh` | 2 | Routing only from VLANs Linux routes, also while VLANs, uppers and the PVID change |
 | `l3-bridge-vid.sh` | 2, `[port]` | Routes through a bridge while its VID changes, and added before its first port; the flag has to match what happens |

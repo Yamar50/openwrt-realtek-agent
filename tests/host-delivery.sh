@@ -151,8 +151,10 @@ run() {	# <number> <receiving device> <sending device> <name>
 }
 quiet() { echo 1 >"/proc/sys/net/ipv6/conf/$1/disable_ipv6" 2>/dev/null; ip link set "$1" up; }	# <device>: up, but it sends nothing by itself
 port100() { ip link add link "$S" name hd_s100 type vlan id 100; quiet hd_s100; }
+# A PVID of its own: VLAN 1 is mostly that of the management bridge as well, and bridges that share a VLAN are the subject
+# of two-bridges
 bridge_new() {	# <vlan_filtering>
-	ip link add $BR address $BMAC type bridge vlan_filtering "$1"; quiet $BR
+	ip link add $BR address $BMAC type bridge vlan_filtering "$1" vlan_default_pvid 77; quiet $BR
 	ip link set "$S" master $BR || { echo "ABORT: $S does not join a bridge"; exit 1; }
 }
 
