@@ -66,7 +66,7 @@ csum() {	# <header in hex>: the IPv4 header checksum
 }
 A6=20010db8000100000000000000000001; B6=20010db8000200000000000000000002	# IPv6 source and destination
 frame() {	# [<key>=<value> ...]: a frame in hex, IPv4 UDP unless told otherwise
-	local dst=$M2 src=$M1 stag= tag= type=0800 tos=0 proto=17 sip=192.0.2.1 dip=198.51.100.2 sport=1000 dport=2000
+	local dst=$M2 src=$M1 stag= stype=88a8 tag= type=0800 tos=0 proto=17 sip=192.0.2.1 dip=198.51.100.2 sport=1000 dport=2000
 	local s6=$A6 d6=$B6 l4 mark hdr out "$@"
 	ID=$((ID + 1)); mark=f10e5a5a$(hex 2 $ID)
 	case $proto in
@@ -84,7 +84,7 @@ frame() {	# [<key>=<value> ...]: a frame in hex, IPv4 UDP unless told otherwise
 	0806) out=0001080006040001${src//:/}$(ip4hex "$sip")000000000000$(ip4hex "$dip") ;;
 	*) out=00010002000300040005 ;;
 	esac
-	out=${dst//:/}${src//:/}${stag:+88a8$stag}${tag:+8100$tag}$type$out${mark}000000000000
+	out=${dst//:/}${src//:/}${stag:+$stype$stag}${tag:+8100$tag}$type$out${mark}000000000000
 	# at least 60 bytes, or the padding comes before the number
 	echo "$out" | sed 's/../&:/g; s/:$//'
 }
@@ -147,6 +147,10 @@ key "protocol ip" ip -- -- type=86dd
 key "protocol ipv6" ipv6 -- type=86dd -- type=0800
 key "protocol arp" arp -- type=0806 -- type=0800
 key "protocol 0x88b5" 0x88b5 -- type=88b5 -- type=88b6
+# The protocol of a tagged frame is that of its tag
+key "protocol ip, not tagged" ip -- -- tag=0064
+key "protocol 802.1Q" 802.1Q -- tag=0064 --
+key "protocol 802.1Q, a priority tag" 802.1Q -- tag=a000 --
 key "dst_mac" all dst_mac $M2 -- -- dst=ff:ff:ff:ff:ff:ff
 key "src_mac" all src_mac $M1 -- -- src=02:00:00:00:0c:11
 key "src_mac with a mask" all src_mac 02:00:00:00:0c:00/ff:ff:ff:ff:ff:00 -- src=02:00:00:00:0c:77 -- src=02:00:00:00:0d:01
@@ -174,6 +178,7 @@ key "vlan_id and prio" 802.1Q vlan_id 100 vlan_prio 5 -- tag=a064 -- tag=a065
 key "vlan_id, not untagged" 802.1Q vlan_id 1 -- tag=0001 --
 key "vlan_id, not a priority tag" 802.1Q vlan_id 1 -- tag=0001 -- tag=a000
 key "vlan_id, not inside an S-tag" 802.1Q vlan_id 100 -- tag=0064 -- stag=0005 tag=0064
+key "vlan_id, the first of two tags" 802.1Q vlan_id 100 -- stype=8100 stag=0064 tag=0065 -- stype=8100 stag=0065 tag=0064
 key "vlan_id 0, a priority tag" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
 key "vlan_prio of a priority tag" 802.1Q vlan_prio 5 -- tag=a000 -- tag=6000
 # Without VLAN filtering a switch may put all frames into a VID of its own. The rule still means the tag in the frame.
@@ -183,6 +188,20 @@ key "vlan_id, VLAN-unaware" 802.1Q vlan_id 100 -- tag=0064 -- tag=0065
 key "vlan_id, not untagged, VLAN-unaware" 802.1Q vlan_id 1 -- tag=0001 --
 key "vlan_id 0, VLAN-unaware" 802.1Q vlan_id 0 -- tag=a000 -- tag=0001
 ip link set $BR type bridge vlan_filtering 1; sleep 1
+# With 802.1ad the bridge goes by the S-tag, and a switch looks at both tags. A rule for 802.1Q means the outer one.
+# Not with VLAN 1: the management bridge may have it for 802.1Q.
+ip link set $BR type bridge vlan_default_pvid 77
+if ip link set $BR type bridge vlan_protocol 802.1ad 2>"$T/err"; then
+	sleep 1
+	CASE="K. none, 802.1ad (control)"; yes; yes tag=0005; yes stag=0064 tag=0005
+	key "vlan_id, not behind the S-tag, 802.1ad" 802.1Q vlan_id 5 -- tag=0005 -- stag=0064 tag=0005
+	key "protocol 802.1Q, not the S-tag, 802.1ad" 802.1Q -- tag=0005 -- stag=0064 tag=0005
+	key "protocol 802.1Q, not an S-tag alone, 802.1ad" 802.1Q -- tag=0005 -- stag=0064
+	ip link set $BR type bridge vlan_protocol 802.1Q; sleep 1
+else
+	echo "K. 802.1ad: the driver does not take such a bridge: $(head -1 "$T/err" | cut -c1-90)" >>"$T/notes"
+fi
+ip link set $BR type bridge vlan_default_pvid 1; sleep 1
 key "five keys, one off" ip src_mac $M1 dst_mac $M2 src_ip 192.0.2.1 ip_proto udp dst_port 2000 -- -- dport=2001
 key "indev" all indev "$S1" src_mac $M1 -- -- src=02:00:00:00:0c:11
 
