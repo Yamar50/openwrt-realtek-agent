@@ -60,6 +60,8 @@ cleanup() {
 	ip link set "$H1" address "$OLD1" 2>/dev/null || true
 	ip link set "$H2" address "$OLD2" 2>/dev/null || true
 	[ -n "${CLSACT:-}" ] && tc qdisc del dev "$S1" clsact 2>/dev/null
+	# DSA keeps the shortest ageing time, and counts the old one of the port it changes: only the second time it takes
+	for i in 1 2; do ip link set $BR type bridge ageing_time 30000 2>/dev/null || true; done
 	for p in "$S1" "$S2"; do ip link set "$p" nomaster 2>/dev/null || true; done
 	ip link del $BR 2>/dev/null || true
 	rm -rf "${T:?}"
